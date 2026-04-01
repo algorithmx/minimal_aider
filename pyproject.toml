@@ -1,0 +1,76 @@
+[project]
+name = "aider-minimal-agentic"
+version = "0.1.0"
+description = "Minimal Aider source files for agentic loop + MCP + Anthropic support"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "Apache-2.0"}
+authors = [
+    {name = "Aider Contributors"},
+]
+keywords = ["ai", "llm", "agentic", "mcp", "anthropic", "code-assistant"]
+
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Code Generators",
+    "Topic :: Software Development :: Compilers",
+    "Topic :: Software Development :: Debuggers",
+    "Topic :: Software Development :: Documentation",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Text Editors :: Integrated Development Environments (IDE)",
+]
+
+dependencies = [
+    # Core
+    "litellm>=1.75.0",
+    "mcp>=1.6.0",
+    "jsonschema>=4.25.0",
+    "pydantic>=2.11.7",
+    # CLI
+    "configargparse>=1.7.1",
+    "shtab>=1.7.2",
+    "prompt-toolkit>=3.0.51",
+    # UI
+    "rich>=14.1.0",
+    "pyperclip>=1.9.0",
+    "pillow>=11.3.0",
+    # Network
+    "requests>=2.32.4",
+    "httpx>=0.28.1",
+    "python-dotenv>=1.1.1",
+    # Data
+    "pyyaml>=6.0.2",
+    "json5>=0.12.0",
+    "importlib-resources>=6.5.2",
+]
+
+[project.urls]
+Homepage = "https://aider.chat"
+Repository = "https://github.com/paul-gauthier/aider"
+Documentation = "https://aider.chat/docs/"
+
+[project.scripts]
+aider-minimal = "aider.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["aider"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "aider/",
+    "README.md",
+    "requirements.txt",
+    "pyproject.toml",
+]

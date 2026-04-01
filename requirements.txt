@@ -1,0 +1,106 @@
+# Minimal requirements for Aider-derived package with agentic loop + MCP + Anthropic support
+#
+# This file contains ONLY the dependencies required for the minimal_set source files
+# to function correctly. Optional features are commented out.
+#
+# Generated from aider main branch requirements, filtered to essentials.
+
+# === CORE (Required for basic functionality) ===
+
+# LLM API calls (supports Anthropic, OpenAI, etc. via LiteLLM)
+litellm==1.75.0
+
+# MCP (Model Context Protocol) client
+mcp==1.6.0
+
+# JSON schema validation for function/tool definitions
+jsonschema==4.25.0
+
+# Data models
+pydantic==2.11.7
+
+# === CLI (Required for command-line interface) ===
+
+# CLI argument parsing
+configargparse==1.7.1
+
+# Shell completion
+shtab==1.7.2
+
+# Interactive input handling
+prompt-toolkit==3.0.51
+
+# === UI (Required for terminal interface) ===
+
+# Terminal output formatting
+rich==14.1.0
+
+# Clipboard operations
+pyperclip==1.9.0
+
+# Image handling (for vision models)
+pillow==11.3.0
+
+# === NETWORK (Required for API calls) ===
+
+# HTTP requests
+requests==2.32.4
+
+# Async HTTP client (used by MCP)
+httpx==0.28.1
+
+# Environment variable loading
+python-dotenv==1.1.1
+
+# === DATA (Required for configuration) ===
+
+# YAML configuration parsing
+pyyaml==6.0.2
+
+# JSON5 support (for extended JSON)
+json5==0.12.0
+
+# Package resources
+importlib-resources==6.5.2
+
+# === OPTIONAL (Only needed for specific features) ===
+
+# Git support (for auto-commits, repo map)
+# gitpython==3.1.45
+
+# Code parsing (for repo map)
+# grep-ast==0.9.0
+# tree-sitter-language-pack==0.9.0
+
+# Graph algorithms (for repo map)
+# networkx==3.4.2
+
+# Numerical operations (for token counting)
+# numpy==1.26.4
+# scipy==1.15.3
+
+# Token counting
+# tiktoken==0.10.0
+
+# Analytics
+# posthog==6.4.1
+# mixpanel==4.10.1
+
+# Google AI support
+# google-generativeai==0.8.5
+
+# OpenAI support
+# openai==1.99.1
+
+# Voice features
+# sounddevice==0.5.2
+# soundfile==0.13.1
+
+# Document conversion
+# pypandoc==1.15
+
+# Web scraping
+# beautifulsoup4==4.13.4
+
+# File watching
+# watchfiles==1.1.0
