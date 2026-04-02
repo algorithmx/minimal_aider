@@ -18,9 +18,8 @@ from PIL import Image
 
 from aider import __version__
 from aider.dump import dump  # noqa: F401
-from aider.llm import litellm
-from aider.openrouter import OpenRouterModelManager
-from aider.sendchat import ensure_alternating_roles, sanity_check_messages
+from aider.llm import get_client
+from aider.sendchat import sanity_check_messages
 from aider.utils import check_pip_install_extra
 
 RETRY_TIMEOUT = 60
@@ -92,16 +91,6 @@ MODEL_ALIASES = {
     "35-turbo": "gpt-3.5-turbo",
     "3": "gpt-3.5-turbo",
     # Other models
-    "deepseek": "deepseek/deepseek-chat",
-    "flash": "gemini/gemini-2.5-flash",
-    "flash-lite": "gemini/gemini-2.5-flash-lite",
-    "quasar": "openrouter/openrouter/quasar-alpha",
-    "r1": "deepseek/deepseek-reasoner",
-    "gemini-2.5-pro": "gemini/gemini-2.5-pro",
-    "gemini": "gemini/gemini-2.5-pro",
-    "gemini-exp": "gemini/gemini-2.5-pro-exp-03-25",
-    "grok3": "xai/grok-3-beta",
-    "optimus": "openrouter/openrouter/optimus-alpha",
 }
 # Model metadata loaded from resources and user's files.
 
@@ -155,13 +144,8 @@ class ModelInfoManager:
         self.verify_ssl = True
         self._cache_loaded = False
 
-        # Manager for the cached OpenRouter model database
-        self.openrouter_manager = OpenRouterModelManager()
-
     def set_verify_ssl(self, verify_ssl):
         self.verify_ssl = verify_ssl
-        if hasattr(self, "openrouter_manager"):
-            self.openrouter_manager.set_verify_ssl(verify_ssl)
 
     def _load_cache(self):
         if self._cache_loaded:
@@ -230,79 +214,20 @@ class ModelInfoManager:
 
     def get_model_info(self, model):
         cached_info = self.get_model_from_cached_json_db(model)
+        if cached_info:
+            return cached_info
 
-        litellm_info = None
-        if litellm._lazy_module or not cached_info:
-            try:
-                litellm_info = litellm.get_model_info(model)
-            except Exception as ex:
-                if "model_prices_and_context_window.json" not in str(ex):
-                    print(str(ex))
-
-        if litellm_info:
-            return litellm_info
-
-        if not cached_info and model.startswith("openrouter/"):
-            # First try using the locally cached OpenRouter model database
-            openrouter_info = self.openrouter_manager.get_model_info(model)
-            if openrouter_info:
-                return openrouter_info
-
-            # Fallback to legacy web-scraping if the API cache does not contain the model
-            openrouter_info = self.fetch_openrouter_model_info(model)
-            if openrouter_info:
-                return openrouter_info
-
-        return cached_info
-
-    def fetch_openrouter_model_info(self, model):
-        """
-        Fetch model info by scraping the openrouter model page.
-        Expected URL: https://openrouter.ai/<model_route>
-        Example: openrouter/qwen/qwen-2.5-72b-instruct:free
-        Returns a dict with keys: max_tokens, max_input_tokens, max_output_tokens,
-        input_cost_per_token, output_cost_per_token.
-        """
-        url_part = model[len("openrouter/") :]
-        url = "https://openrouter.ai/" + url_part
-        try:
-            import requests
-
-            response = requests.get(url, timeout=5, verify=self.verify_ssl)
-            if response.status_code != 200:
-                return {}
-            html = response.text
-            import re
-
-            if re.search(
-                rf"The model\s*.*{re.escape(url_part)}.* is not available", html, re.IGNORECASE
-            ):
-                print(f"\033[91mError: Model '{url_part}' is not available\033[0m")
-                return {}
-            text = re.sub(r"<[^>]+>", " ", html)
-            context_match = re.search(r"([\d,]+)\s*context", text)
-            if context_match:
-                context_str = context_match.group(1).replace(",", "")
-                context_size = int(context_str)
-            else:
-                context_size = None
-            input_cost_match = re.search(r"\$\s*([\d.]+)\s*/M input tokens", text, re.IGNORECASE)
-            output_cost_match = re.search(r"\$\s*([\d.]+)\s*/M output tokens", text, re.IGNORECASE)
-            input_cost = float(input_cost_match.group(1)) / 1000000 if input_cost_match else None
-            output_cost = float(output_cost_match.group(1)) / 1000000 if output_cost_match else None
-            if context_size is None or input_cost is None or output_cost is None:
-                return {}
-            params = {
-                "max_input_tokens": context_size,
-                "max_tokens": context_size,
-                "max_output_tokens": context_size,
-                "input_cost_per_token": input_cost,
-                "output_cost_per_token": output_cost,
+        # Fallback defaults for known Anthropic models
+        model_lower = model.lower()
+        if "claude" in model_lower or "anthropic" in model_lower:
+            return {
+                "max_input_tokens": 200000,
+                "max_output_tokens": 8192,
+                "litellm_provider": "anthropic",
+                "mode": "chat",
             }
-            return params
-        except Exception as e:
-            print("Error fetching openrouter info:", str(e))
-            return {}
+
+        return dict()
 
 
 model_info_manager = ModelInfoManager()
@@ -403,15 +328,6 @@ class Model(ModelSettings):
                     # For non-dict values, simply update
                     self.extra_params[key] = value
 
-        # Ensure OpenRouter models accept thinking_tokens and reasoning_effort
-        if self.name.startswith("openrouter/"):
-            if self.accepts_settings is None:
-                self.accepts_settings = []
-            if "thinking_tokens" not in self.accepts_settings:
-                self.accepts_settings.append("thinking_tokens")
-            if "reasoning_effort" not in self.accepts_settings:
-                self.accepts_settings.append("reasoning_effort")
-
     def apply_generic_model_settings(self, model):
         if "/o3-mini" in model:
             self.edit_format = "diff"
@@ -466,21 +382,6 @@ class Model(ModelSettings):
             self.system_prompt_prefix = "Formatting re-enabled. "
             if "reasoning_effort" not in self.accepts_settings:
                 self.accepts_settings.append("reasoning_effort")
-            return  # <--
-
-        if "deepseek" in model and "v3" in model:
-            self.edit_format = "diff"
-            self.use_repo_map = True
-            self.reminder = "sys"
-            self.examples_as_sys_msg = True
-            return  # <--
-
-        if "deepseek" in model and ("r1" in model or "reasoning" in model):
-            self.edit_format = "diff"
-            self.use_repo_map = True
-            self.examples_as_sys_msg = True
-            self.use_temperature = False
-            self.reasoning_tag = "think"
             return  # <--
 
         if ("llama3" in model or "llama-3" in model) and "70b" in model:
@@ -609,29 +510,31 @@ class Model(ModelSettings):
         return self.editor_model
 
     def tokenizer(self, text):
-        return litellm.encode(model=self.name, text=text)
+        # No local tokenizer available
+        return None
 
     def token_count(self, messages):
         if type(messages) is list:
             try:
-                return litellm.token_counter(model=self.name, messages=messages)
+                from aider.anthropic_adapter import convert_messages
+                system, anthropic_msgs = convert_messages(messages)
+                kwargs = dict(model=self.name, messages=anthropic_msgs)
+                if system:
+                    kwargs["system"] = system
+                resp = get_client().messages.count_tokens(**kwargs)
+                return resp.input_tokens
             except Exception as err:
-                print(f"Unable to count tokens: {err}")
-                return 0
-
-        if not self.tokenizer:
-            return
+                # Fallback heuristic: ~4 chars per token
+                total = 0
+                for m in messages:
+                    c = m.get("content", "")
+                    total += len(c) if isinstance(c, str) else len(str(c))
+                return total // 4
 
         if type(messages) is str:
-            msgs = messages
-        else:
-            msgs = json.dumps(messages)
+            return len(messages) // 4
 
-        try:
-            return len(self.tokenizer(msgs))
-        except Exception as err:
-            print(f"Unable to count tokens: {err}")
-            return 0
+        return 0
 
     def token_count_for_image(self, fname):
         """
@@ -674,7 +577,7 @@ class Model(ModelSettings):
             return img.size
 
     def fast_validate_environment(self):
-        """Fast path for common models. Avoids forcing litellm import."""
+        """Fast path for common models. Avoids expensive lookups."""
 
         model = self.name
 
@@ -685,13 +588,8 @@ class Model(ModelSettings):
             provider = None
 
         keymap = dict(
-            openrouter="OPENROUTER_API_KEY",
             openai="OPENAI_API_KEY",
-            deepseek="DEEPSEEK_API_KEY",
-            gemini="GEMINI_API_KEY",
             anthropic="ANTHROPIC_API_KEY",
-            groq="GROQ_API_KEY",
-            fireworks_ai="FIREWORKS_API_KEY",
         )
         var = None
         if model in OPENAI_MODELS:
@@ -709,39 +607,21 @@ class Model(ModelSettings):
         if res:
             return res
 
-        # https://github.com/BerriAI/litellm/issues/3190
-
         model = self.name
-        res = litellm.validate_environment(model)
+        # For Anthropic models, check ANTHROPIC_API_KEY
+        if "anthropic" in model.lower() or "claude" in model.lower():
+            key = os.environ.get("ANTHROPIC_API_KEY")
+            if key:
+                return dict(keys_in_environment=True, missing_keys=[])
+            else:
+                return dict(keys_in_environment=False, missing_keys=["ANTHROPIC_API_KEY"])
 
-        # If missing AWS credential keys but AWS_PROFILE is set, consider AWS credentials valid
-        if res["missing_keys"] and any(
-            key in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] for key in res["missing_keys"]
-        ):
-            if model.startswith("bedrock/") or model.startswith("us.anthropic."):
-                if os.environ.get("AWS_PROFILE"):
-                    res["missing_keys"] = [
-                        k
-                        for k in res["missing_keys"]
-                        if k not in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]
-                    ]
-                    if not res["missing_keys"]:
-                        res["keys_in_environment"] = True
+        # Bedrock / Vertex paths
+        if model.startswith("bedrock/") or model.startswith("us.anthropic."):
+            if os.environ.get("AWS_PROFILE"):
+                return dict(keys_in_environment=True, missing_keys=[])
 
-        if res["keys_in_environment"]:
-            return res
-        if res["missing_keys"]:
-            return res
-
-        provider = self.info.get("litellm_provider", "").lower()
-        if provider == "cohere_chat":
-            return validate_variables(["COHERE_API_KEY"])
-        if provider == "gemini":
-            return validate_variables(["GEMINI_API_KEY"])
-        if provider == "groq":
-            return validate_variables(["GROQ_API_KEY"])
-
-        return res
+        return dict(keys_in_environment=False, missing_keys=["ANTHROPIC_API_KEY"])
 
     def get_repo_map_tokens(self):
         map_tokens = 1024
@@ -755,18 +635,11 @@ class Model(ModelSettings):
     def set_reasoning_effort(self, effort):
         """Set the reasoning effort parameter for models that support it"""
         if effort is not None:
-            if self.name.startswith("openrouter/"):
-                if not self.extra_params:
-                    self.extra_params = {}
-                if "extra_body" not in self.extra_params:
-                    self.extra_params["extra_body"] = {}
-                self.extra_params["extra_body"]["reasoning"] = {"effort": effort}
-            else:
-                if not self.extra_params:
-                    self.extra_params = {}
-                if "extra_body" not in self.extra_params:
-                    self.extra_params["extra_body"] = {}
-                self.extra_params["extra_body"]["reasoning_effort"] = effort
+            if not self.extra_params:
+                self.extra_params = {}
+            if "extra_body" not in self.extra_params:
+                self.extra_params["extra_body"] = {}
+            self.extra_params["extra_body"]["reasoning_effort"] = effort
 
     def parse_token_value(self, value):
         """
@@ -811,42 +684,17 @@ class Model(ModelSettings):
             if not self.extra_params:
                 self.extra_params = {}
 
-            # OpenRouter models use 'reasoning' instead of 'thinking'
-            if self.name.startswith("openrouter/"):
-                if "extra_body" not in self.extra_params:
-                    self.extra_params["extra_body"] = {}
-                if num_tokens > 0:
-                    self.extra_params["extra_body"]["reasoning"] = {"max_tokens": num_tokens}
-                else:
-                    if "reasoning" in self.extra_params["extra_body"]:
-                        del self.extra_params["extra_body"]["reasoning"]
+            if num_tokens > 0:
+                self.extra_params["thinking"] = {"type": "enabled", "budget_tokens": num_tokens}
             else:
-                if num_tokens > 0:
-                    self.extra_params["thinking"] = {"type": "enabled", "budget_tokens": num_tokens}
-                else:
-                    if "thinking" in self.extra_params:
-                        del self.extra_params["thinking"]
+                if "thinking" in self.extra_params:
+                    del self.extra_params["thinking"]
 
     def get_raw_thinking_tokens(self):
         """Get formatted thinking token budget if available"""
-        budget = None
-
-        if self.extra_params:
-            # Check for OpenRouter reasoning format
-            if self.name.startswith("openrouter/"):
-                if (
-                    "extra_body" in self.extra_params
-                    and "reasoning" in self.extra_params["extra_body"]
-                    and "max_tokens" in self.extra_params["extra_body"]["reasoning"]
-                ):
-                    budget = self.extra_params["extra_body"]["reasoning"]["max_tokens"]
-            # Check for standard thinking format
-            elif (
-                "thinking" in self.extra_params and "budget_tokens" in self.extra_params["thinking"]
-            ):
-                budget = self.extra_params["thinking"]["budget_tokens"]
-
-        return budget
+        if self.extra_params and "thinking" in self.extra_params and "budget_tokens" in self.extra_params["thinking"]:
+            return self.extra_params["thinking"]["budget_tokens"]
+        return None
 
     def get_thinking_tokens(self):
         budget = self.get_raw_thinking_tokens()
@@ -869,28 +717,9 @@ class Model(ModelSettings):
 
     def get_reasoning_effort(self):
         """Get reasoning effort value if available"""
-        if self.extra_params:
-            # Check for OpenRouter reasoning format
-            if self.name.startswith("openrouter/"):
-                if (
-                    "extra_body" in self.extra_params
-                    and "reasoning" in self.extra_params["extra_body"]
-                    and "effort" in self.extra_params["extra_body"]["reasoning"]
-                ):
-                    return self.extra_params["extra_body"]["reasoning"]["effort"]
-            # Check for standard reasoning_effort format (e.g. in extra_body)
-            elif (
-                "extra_body" in self.extra_params
-                and "reasoning_effort" in self.extra_params["extra_body"]
-            ):
-                return self.extra_params["extra_body"]["reasoning_effort"]
+        if self.extra_params and "extra_body" in self.extra_params and "reasoning_effort" in self.extra_params["extra_body"]:
+            return self.extra_params["extra_body"]["reasoning_effort"]
         return None
-
-    def is_deepseek_r1(self):
-        name = self.name.lower()
-        if "deepseek" not in name:
-            return
-        return "r1" in name or "reasoner" in name
 
     def is_ollama(self):
         return self.name.startswith("ollama/") or self.name.startswith("ollama_chat/")
@@ -947,12 +776,18 @@ class Model(ModelSettings):
             os.environ[openai_api_key] = token
 
     def send_completion(self, messages, functions, stream, temperature=None, tools=None):
+        from aider.anthropic_adapter import (
+            adapt_response,
+            convert_messages,
+            convert_tool_choice,
+            convert_tools,
+            stream_adapter,
+        )
+
         if os.environ.get("AIDER_SANITY_CHECK_TURNS"):
             sanity_check_messages(messages)
 
-        if self.is_deepseek_r1():
-            messages = ensure_alternating_roles(messages)
-
+        # Build kwargs hash for deduplication
         kwargs = dict(model=self.name, stream=stream, tools=[])
 
         if self.use_temperature is not False:
@@ -970,42 +805,85 @@ class Model(ModelSettings):
             kwargs["tool_choice"] = {"type": "function", "function": {"name": function["name"]}}
         if self.extra_params:
             kwargs.update(self.extra_params)
-        if self.is_ollama() and "num_ctx" not in kwargs:
-            num_ctx = int(self.token_count(messages) * 1.25) + 8192
-            kwargs["num_ctx"] = num_ctx
 
         if tools:
             kwargs["tools"] = kwargs["tools"] + tools
 
         key = json.dumps(kwargs, sort_keys=True).encode()
-        # dump(kwargs)
-
         hash_object = hashlib.sha1(key)
-        if "timeout" not in kwargs:
-            kwargs["timeout"] = request_timeout
+
         if self.verbose:
             dump(kwargs)
         kwargs["messages"] = messages
 
-        # Are we using github copilot?
+        # --- Convert to Anthropic SDK format ---
+        system, anthropic_messages = convert_messages(messages)
+
+        # Strip provider prefix for the API call
+        model_name = self.name
+        if model_name.startswith("anthropic/"):
+            model_name = model_name[len("anthropic/"):]
+
+        api_kwargs = dict(
+            model=model_name,
+            messages=anthropic_messages,
+            stream=stream,
+        )
+
+        if system:
+            api_kwargs["system"] = system
+
+        # max_tokens is required by Anthropic API
+        max_tokens = kwargs.get("max_tokens", kwargs.get("extra_params", {}).get("max_tokens", 8192))
+        if "max_tokens" in kwargs:
+            max_tokens = kwargs["max_tokens"]
+        api_kwargs["max_tokens"] = max_tokens
+
+        if "temperature" in kwargs:
+            api_kwargs["temperature"] = kwargs["temperature"]
+
+        # Convert tools to Anthropic format
+        openai_tools = kwargs.get("tools", [])
+        anthropic_tools = convert_tools(openai_tools)
+        if anthropic_tools:
+            api_kwargs["tools"] = anthropic_tools
+
+        # Convert tool_choice
+        tool_choice = kwargs.get("tool_choice")
+        if tool_choice:
+            api_choice = convert_tool_choice(tool_choice)
+            if api_choice:
+                api_kwargs["tool_choice"] = api_choice
+
+        # Pass through extra params (thinking, etc.)
+        for extra_key in ("thinking", "extra_body", "metadata"):
+            if extra_key in kwargs:
+                api_kwargs[extra_key] = kwargs[extra_key]
+
+        # Handle extra_headers for GitHub Copilot
         if "GITHUB_COPILOT_TOKEN" in os.environ:
-            if "extra_headers" not in kwargs:
-                kwargs["extra_headers"] = {
+            if "extra_headers" not in api_kwargs:
+                api_kwargs["extra_headers"] = {
                     "Editor-Version": f"aider/{__version__}",
                     "Copilot-Integration-Id": "vscode-chat",
                 }
+            self.github_copilot_token_to_open_ai_key(api_kwargs.get("extra_headers", {}))
 
-            self.github_copilot_token_to_open_ai_key(kwargs["extra_headers"])
+        client = get_client(timeout=request_timeout)
 
-        res = litellm.completion(**kwargs)
+        if stream:
+            raw_stream = client.messages.create(**api_kwargs)
+            res = stream_adapter(raw_stream)
+        else:
+            raw_response = client.messages.create(**api_kwargs)
+            res = adapt_response(raw_response)
+
         return hash_object, res
 
     def simple_send_with_retries(self, messages):
-        from aider.exceptions import LiteLLMExceptions
+        from aider.exceptions import AnthropicExceptions
 
-        litellm_ex = LiteLLMExceptions()
-        if "deepseek-reasoner" in self.name:
-            messages = ensure_alternating_roles(messages)
+        api_ex = AnthropicExceptions()
         retry_delay = 0.125
 
         if self.verbose:
@@ -1020,15 +898,15 @@ class Model(ModelSettings):
                 }
 
                 _hash, response = self.send_completion(**kwargs)
-                if not response or not hasattr(response, "choices") or not response.choices:
+                if not response or not response.choices:
                     return None
                 res = response.choices[0].message.content
                 from aider.reasoning_tags import remove_reasoning_content
 
                 return remove_reasoning_content(res, self.reasoning_tag)
 
-            except litellm_ex.exceptions_tuple() as err:
-                ex_info = litellm_ex.get_ex_info(err)
+            except api_ex.exceptions_tuple() as err:
+                ex_info = api_ex.get_ex_info(err)
                 print(str(err))
                 if ex_info.description:
                     print(ex_info.description)
@@ -1073,7 +951,8 @@ def register_models(model_settings_fnames):
     return files_loaded
 
 
-def register_litellm_models(model_fnames):
+def register_custom_models(model_fnames):
+    """Register custom model definitions from JSON files."""
     files_loaded = []
     for model_fname in model_fnames:
         if not os.path.exists(model_fname):
@@ -1087,7 +966,6 @@ def register_litellm_models(model_fnames):
             if not model_def:
                 continue
 
-            # Defer registration with litellm to faster path.
             model_info_manager.local_model_metadata.update(model_def)
         except Exception as e:
             raise Exception(f"Error loading model definition from {model_fname}: {e}")
@@ -1192,7 +1070,7 @@ def fuzzy_match_models(name):
     name = name.lower()
 
     chat_models = set()
-    model_metadata = list(litellm.model_cost.items())
+    model_metadata = list(model_info_manager.content.items()) if model_info_manager.content else []
     model_metadata += list(model_info_manager.local_model_metadata.items())
 
     for orig_model, attrs in model_metadata:

@@ -18,7 +18,7 @@ import shtab
 from dotenv import load_dotenv
 from prompt_toolkit.enums import EditingMode
 
-from aider import __version__, models, urls, utils
+from aider import __version__, models, utils
 from aider.analytics import Analytics
 from aider.args import get_parser
 from aider.coders import Coder
@@ -32,7 +32,6 @@ from aider.io import InputOutput
 from aider.llm import litellm  # noqa: F401; properly init litellm on launch
 from aider.mcp import load_mcp_servers
 from aider.models import ModelSettings
-from aider.onboarding import offer_openrouter_oauth, select_default_model
 from aider.repo import ANY_GIT_ERROR, GitRepo
 from aider.report import report_uncaught_exceptions
 from aider.versioncheck import check_version, install_from_main_branch, install_upgrade
@@ -367,14 +366,6 @@ def load_dotenv_files(git_root, dotenv_fname, encoding="utf-8"):
         dotenv_fname,
     )
 
-    # Explicitly add the OAuth keys file to the beginning of the list
-    oauth_keys_file = Path.home() / ".aider" / "oauth-keys.env"
-    if oauth_keys_file.exists():
-        # Insert at the beginning so it's loaded first (and potentially overridden)
-        dotenv_files.insert(0, str(oauth_keys_file.resolve()))
-        # Remove duplicates if it somehow got included by generate_search_path_list
-        dotenv_files = list(dict.fromkeys(dotenv_files))
-
     loaded = []
     for fname in dotenv_files:
         try:
@@ -441,7 +432,7 @@ def sanity_check_repo(repo, io):
         io.tool_error("Aider only works with git repos with version number 1 or 2.")
         io.tool_output("You may be able to convert your repo: git update-index --index-version=2")
         io.tool_output("Or run aider --no-git to proceed without using git.")
-        io.offer_url(urls.git_index_version, "Open documentation url for more info?")
+        io.tool_output("See documentation for more info.")
         return False
 
     io.tool_error("Unable to read git repository, it may be corrupt?")
@@ -646,7 +637,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
                 "Aider respects your privacy and never collects your code, chat messages, keys or"
                 " personal info."
             )
-            io.tool_output(f"For more info: {urls.analytics}")
+            io.tool_output("For more info: https://aider.chat/docs/faq.html")
             disable = not io.confirm_ask(
                 "Allow collection of anonymous analytics to help improve aider?"
             )
@@ -775,51 +766,6 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
             alias, model = parts
             models.MODEL_ALIASES[alias.strip()] = model.strip()
 
-    selected_model_name = select_default_model(args, io, analytics)
-    if not selected_model_name:
-        # Error message and analytics event are handled within select_default_model
-        # It might have already offered OAuth if no model/keys were found.
-        # If it failed here, we exit.
-        return 1
-    args.model = selected_model_name  # Update args with the selected model
-
-    # Check if an OpenRouter model was selected/specified but the key is missing
-    if args.model.startswith("openrouter/") and not os.environ.get("OPENROUTER_API_KEY"):
-        io.tool_warning(
-            f"The specified model '{args.model}' requires an OpenRouter API key, which was not"
-            " found."
-        )
-        # Attempt OAuth flow because the specific model needs it
-        if offer_openrouter_oauth(io, analytics):
-            # OAuth succeeded, the key should now be in os.environ.
-            # Check if the key is now present after the flow.
-            if os.environ.get("OPENROUTER_API_KEY"):
-                io.tool_output(
-                    "OpenRouter successfully connected."
-                )  # Inform user connection worked
-            else:
-                # This case should ideally not happen if offer_openrouter_oauth succeeded
-                # but check defensively.
-                io.tool_error(
-                    "OpenRouter authentication seemed successful, but the key is still missing."
-                )
-                analytics.event(
-                    "exit",
-                    reason="OpenRouter key missing after successful OAuth for specified model",
-                )
-                return 1
-        else:
-            # OAuth failed or was declined by the user
-            io.tool_error(
-                f"Unable to proceed without an OpenRouter API key for model '{args.model}'."
-            )
-            io.offer_url(urls.models_and_keys, "Open documentation URL for more info?")
-            analytics.event(
-                "exit",
-                reason="OpenRouter key missing for specified model and OAuth failed/declined",
-            )
-            return 1
-
     main_model = models.Model(
         args.model,
         weak_model=args.weak_model,
@@ -895,8 +841,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
             io.tool_output("You can skip this check with --no-show-model-warnings")
 
             try:
-                io.offer_url(urls.model_warnings, "Open documentation url for more info?")
-                io.tool_output()
+                io.tool_output("See documentation for more info.")
             except KeyboardInterrupt:
                 analytics.event("exit", reason="Keyboard interrupt during model warnings")
                 return 1
@@ -1007,7 +952,6 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
             suggest_shell_commands=args.suggest_shell_commands,
             chat_language=args.chat_language,
             commit_language=args.commit_language,
-            detect_urls=args.detect_urls,
             auto_copy_context=args.copy_paste,
             auto_accept_architect=args.auto_accept_architect,
             mcp_servers=mcp_servers,
@@ -1015,7 +959,7 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
         )
     except UnknownEditFormat as err:
         io.tool_error(str(err))
-        io.offer_url(urls.edit_formats, "Open documentation about edit formats?")
+        io.tool_output("See documentation about edit formats.")
         analytics.event("exit", reason="Unknown edit format")
         return 1
     except ValueError as err:
@@ -1105,16 +1049,11 @@ def main(argv=None, input=None, output=None, force_git_root=None, return_coder=F
         args.message = "/paste"
 
     if args.show_release_notes is True:
-        io.tool_output(f"Opening release notes: {urls.release_notes}")
+        io.tool_output("Opening release notes.")
         io.tool_output()
-        webbrowser.open(urls.release_notes)
+        webbrowser.open("https://aider.chat/docs/release_notes.html")
     elif args.show_release_notes is None and is_first_run:
         io.tool_output()
-        io.offer_url(
-            urls.release_notes,
-            "Would you like to see what's new in this version?",
-            allow_never=False,
-        )
 
     if git_root and Path.cwd().resolve() != Path(git_root).resolve():
         io.tool_warning(
@@ -1243,7 +1182,7 @@ def check_and_load_imports(io, is_first_run, verbose=False):
             except Exception as err:
                 io.tool_error(str(err))
                 io.tool_output("Error loading required imports. Did you install aider properly?")
-                io.offer_url(urls.install_properly, "Open documentation url for more info?")
+                io.tool_output("See documentation for installation help.")
                 sys.exit(1)
 
             if verbose:

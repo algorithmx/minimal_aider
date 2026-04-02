@@ -27,17 +27,18 @@ from json.decoder import JSONDecodeError
 from pathlib import Path
 from typing import List
 
-from litellm import experimental_mcp_client
+experimental_mcp_client = None  # MCP tool support not available
 from rich.console import Console
 
-from aider import __version__, models, prompts, urls, utils
+from aider import __version__, models, prompts, utils
 from aider.analytics import Analytics
+from aider.anthropic_adapter import build_tool_call_from_chunks
 from aider.commands import Commands
-from aider.exceptions import LiteLLMExceptions
+from aider.exceptions import AnthropicExceptions
 from aider.history import ChatSummary
 from aider.io import ConfirmGroup, InputOutput
 from aider.linter import Linter
-from aider.llm import litellm
+from aider.llm import get_client
 from aider.models import RETRY_TIMEOUT
 from aider.reasoning_tags import (
     REASONING_TAG,
@@ -120,7 +121,6 @@ class Coder:
     cache_warming_thread = None
     num_cache_warming_pings = 0
     suggest_shell_commands = True
-    detect_urls = True
     ignore_mentions = None
     chat_language = None
     commit_language = None
@@ -264,7 +264,6 @@ class Coder:
                 lines.append(
                     "Warning: For large repos, consider using --subtree-only and .aiderignore"
                 )
-                lines.append(f"See: {urls.large_repos}")
         else:
             lines.append("Git repo: none")
 
@@ -338,7 +337,6 @@ class Coder:
         suggest_shell_commands=True,
         chat_language=None,
         commit_language=None,
-        detect_urls=True,
         ignore_mentions=None,
         total_tokens_sent=0,
         total_tokens_received=0,
@@ -355,7 +353,6 @@ class Coder:
         self.commit_language = commit_language
         self.commit_before_message = []
         self.aider_commit_hashes = set()
-        self.rejected_urls = set()
         self.abs_root_path_cache = {}
 
         self.auto_copy_context = auto_copy_context
@@ -370,7 +367,6 @@ class Coder:
             self.file_watcher.coder = self
 
         self.suggest_shell_commands = suggest_shell_commands
-        self.detect_urls = detect_urls
 
         self.num_cache_warming_pings = num_cache_warming_pings
         self.mcp_servers = mcp_servers
@@ -835,7 +831,7 @@ class Coder:
             "max_pdf_size_mb"
         )
 
-        # https://github.com/BerriAI/litellm/pull/6928
+        # Claude 3.5 Sonnet (Oct) also supports PDFs
         supports_pdfs = supports_pdfs or "claude-3-5-sonnet-20241022" in self.main_model.name
 
         if not (supports_images or supports_pdfs):
@@ -932,7 +928,6 @@ class Coder:
             return self.commands.run(inp)
 
         self.check_for_file_mentions(inp)
-        inp = self.check_for_urls(inp)
 
         return inp
 
@@ -957,46 +952,6 @@ class Coder:
 
             self.num_reflections += 1
             message = self.reflected_message
-
-    def check_and_open_urls(self, exc, friendly_msg=None):
-        """Check exception for URLs, offer to open in a browser, with user-friendly error msgs."""
-        text = str(exc)
-
-        if friendly_msg:
-            self.io.tool_warning(text)
-            self.io.tool_error(f"{friendly_msg}")
-        else:
-            self.io.tool_error(text)
-
-        # Exclude double quotes from the matched URL characters
-        url_pattern = re.compile(r'(https?://[^\s/$.?#].[^\s"]*)')
-        urls = list(set(url_pattern.findall(text)))  # Use set to remove duplicates
-        for url in urls:
-            url = url.rstrip(".',\"}")  # Added } to the characters to strip
-            self.io.offer_url(url)
-        return urls
-
-    def check_for_urls(self, inp: str) -> List[str]:
-        """Check input for URLs and offer to add them to the chat."""
-        if not self.detect_urls:
-            return inp
-
-        # Exclude double quotes from the matched URL characters
-        url_pattern = re.compile(r'(https?://[^\s/$.?#].[^\s"]*[^\s,.])')
-        urls = list(set(url_pattern.findall(inp)))  # Use set to remove duplicates
-        group = ConfirmGroup(urls)
-        for url in urls:
-            if url not in self.rejected_urls:
-                url = url.rstrip(".',\"")
-                if self.io.confirm_ask(
-                    "Add URL to the chat?", subject=url, group=group, allow_never=True
-                ):
-                    inp += "\n\n"
-                    inp += self.commands.cmd_web(url, return_content=True)
-                else:
-                    self.rejected_urls.add(url)
-
-        return inp
 
     def keyboard_interrupt(self):
         # Ensure cursor is visible on exit
@@ -1389,19 +1344,18 @@ class Coder:
                 kwargs["max_tokens"] = 1
 
                 try:
-                    completion = litellm.completion(
-                        model=self.main_model.name,
+                    _hash, completion = self.main_model.send_completion(
                         messages=self.cache_warming_chunks.cacheable_messages(),
+                        functions=None,
                         stream=False,
-                        **kwargs,
                     )
                 except Exception as err:
                     self.io.tool_warning(f"Cache warming error: {str(err)}")
                     continue
 
                 cache_hit_tokens = getattr(
-                    completion.usage, "prompt_cache_hit_tokens", 0
-                ) or getattr(completion.usage, "cache_read_input_tokens", 0)
+                    completion.usage, "cache_read_input_tokens", 0
+                )
 
                 if self.verbose:
                     self.io.tool_output(f"Warmed {format_tokens(cache_hit_tokens)} cached tokens.")
@@ -1468,7 +1422,7 @@ class Coder:
 
         retry_delay = 0.125
 
-        litellm_ex = LiteLLMExceptions()
+        api_ex = AnthropicExceptions()
 
         self.usage_report = None
         exhausted = False
@@ -1478,8 +1432,8 @@ class Coder:
                 try:
                     yield from self.send(messages, functions=self.functions)
                     break
-                except litellm_ex.exceptions_tuple() as err:
-                    ex_info = litellm_ex.get_ex_info(err)
+                except api_ex.exceptions_tuple() as err:
+                    ex_info = api_ex.get_ex_info(err)
 
                     if ex_info.name == "ContextWindowExceededError":
                         exhausted = True
@@ -1493,7 +1447,9 @@ class Coder:
 
                     if not should_retry:
                         self.mdstream = None
-                        self.check_and_open_urls(err, ex_info.description)
+                        self.io.tool_error(str(err))
+                        if ex_info.description:
+                            self.io.tool_error(ex_info.description)
                         break
 
                     err_msg = str(err)
@@ -1587,7 +1543,7 @@ class Coder:
                 return
 
             # Process any tools using MCP servers
-            tool_call_response = litellm.stream_chunk_builder(self.partial_response_tool_call)
+            tool_call_response = build_tool_call_from_chunks(self.partial_response_tool_call)
             if self.process_tool_calls(tool_call_response):
                 self.num_tool_calls += 1
                 return self.run(with_message="Continue with tool call response", preproc=False)
@@ -1877,7 +1833,6 @@ class Coder:
 
         res = "".join([line + "\n" for line in res])
         self.io.tool_error(res)
-        self.io.offer_url(urls.token_limits)
 
     def lint_edited(self, fnames):
         res = ""
@@ -2009,6 +1964,8 @@ class Coder:
             self.chat_completion_call_hashes.append(hash_object.hexdigest())
 
             if self.stream:
+                if self.verbose:
+                    sys.stderr.write(f"[DBG] streaming completion, type={type(completion).__name__}\n")
                 yield from self.show_send_output_stream(completion)
             else:
                 self.show_send_output(completion)
@@ -2016,8 +1973,8 @@ class Coder:
             # Calculate costs for successful responses
             self.calculate_and_show_tokens_and_cost(messages, completion)
 
-        except LiteLLMExceptions().exceptions_tuple() as err:
-            ex_info = LiteLLMExceptions().get_ex_info(err)
+        except AnthropicExceptions().exceptions_tuple() as err:
+            ex_info = AnthropicExceptions().get_ex_info(err)
             if ex_info.name == "ContextWindowExceededError":
                 # Still calculate costs for context window errors
                 self.calculate_and_show_tokens_and_cost(messages, completion)
@@ -2122,13 +2079,11 @@ class Coder:
 
             try:
                 func = chunk.choices[0].delta.function_call
-                # dump(func)
                 for k, v in func.items():
                     if k in self.partial_response_function_call:
                         self.partial_response_function_call[k] += v
                     else:
                         self.partial_response_function_call[k] = v
-
                 received_content = True
             except AttributeError:
                 pass
@@ -2166,19 +2121,16 @@ class Coder:
                 self._stop_waiting_spinner()
             self.partial_response_content += text
 
+            if text and self.verbose:
+                sys.stderr.write(f"[DBG] stream text={text!r:.100}\n")
+                sys.stderr.flush()
+
             if self.show_pretty():
                 self.live_incremental_response(False)
-            elif text:
-                # Apply reasoning tag formatting
+
+            if text and self.mdstream is None:
                 text = replace_reasoning_tags(text, self.reasoning_tag_name)
-                try:
-                    sys.stdout.write(text)
-                except UnicodeEncodeError:
-                    # Safely encode and decode the text
-                    safe_text = text.encode(sys.stdout.encoding, errors="backslashreplace").decode(
-                        sys.stdout.encoding
-                    )
-                    sys.stdout.write(safe_text)
+                sys.stdout.write(text)
                 sys.stdout.flush()
                 yield text
 
@@ -2189,7 +2141,8 @@ class Coder:
         show_resp = self.render_incremental_response(final)
         # Apply any reasoning tag formatting
         show_resp = replace_reasoning_tags(show_resp, self.reasoning_tag_name)
-        self.mdstream.update(show_resp, final=final)
+        if self.mdstream is not None:
+            self.mdstream.update(show_resp, final=final)
 
     def render_incremental_response(self, final):
         return self.get_multi_response_content_in_progress()
@@ -2243,16 +2196,9 @@ class Coder:
             self.usage_report = tokens_report
             return
 
-        try:
-            # Try and use litellm's built in cost calculator. Seems to work for non-streaming only?
-            cost = litellm.completion_cost(completion_response=completion)
-        except Exception:
-            cost = 0
-
-        if not cost:
-            cost = self.compute_costs_from_tokens(
-                prompt_tokens, completion_tokens, cache_write_tokens, cache_hit_tokens
-            )
+        cost = self.compute_costs_from_tokens(
+            prompt_tokens, completion_tokens, cache_write_tokens, cache_hit_tokens
+        )
 
         self.total_cost += cost
         self.message_cost += cost
@@ -2285,27 +2231,11 @@ class Coder:
 
         input_cost_per_token = self.main_model.info.get("input_cost_per_token") or 0
         output_cost_per_token = self.main_model.info.get("output_cost_per_token") or 0
-        input_cost_per_token_cache_hit = (
-            self.main_model.info.get("input_cost_per_token_cache_hit") or 0
-        )
 
-        # deepseek
-        # prompt_cache_hit_tokens + prompt_cache_miss_tokens
-        #    == prompt_tokens == total tokens that were sent
-        #
-        # Anthropic
-        # cache_creation_input_tokens + cache_read_input_tokens + prompt
-        #    == total tokens that were
-
-        if input_cost_per_token_cache_hit:
-            # must be deepseek
-            cost += input_cost_per_token_cache_hit * cache_hit_tokens
-            cost += (prompt_tokens - input_cost_per_token_cache_hit) * input_cost_per_token
-        else:
-            # hard code the anthropic adjustments, no-ops for other models since cache_x_tokens==0
-            cost += cache_write_tokens * input_cost_per_token * 1.25
-            cost += cache_hit_tokens * input_cost_per_token * 0.10
-            cost += prompt_tokens * input_cost_per_token
+        # Anthropic cache adjustments, no-ops for other models since cache_x_tokens==0
+        cost += cache_write_tokens * input_cost_per_token * 1.25
+        cost += cache_hit_tokens * input_cost_per_token * 0.10
+        cost += prompt_tokens * input_cost_per_token
 
         cost += completion_tokens * output_cost_per_token
         return cost
@@ -2474,7 +2404,7 @@ class Coder:
             return
 
         self.io.tool_warning("Warning: it's best to only add files that need changes to the chat.")
-        self.io.tool_warning(urls.edit_errors)
+        self.io.tool_warning("See documentation for edit format help.")
         self.warning_given = True
 
     def prepare_to_edit(self, edits):
@@ -2519,7 +2449,7 @@ class Coder:
             err = err.args[0]
 
             self.io.tool_error("The LLM did not conform to the edit format.")
-            self.io.tool_output(urls.edit_errors)
+            self.io.tool_output("See documentation for edit format help.")
             self.io.tool_output()
             self.io.tool_output(str(err))
 
