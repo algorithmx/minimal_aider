@@ -2,6 +2,40 @@ import os
 from pathlib import Path
 
 
+# =============================================================================
+# Debug Utilities
+# =============================================================================
+
+# Cache the debug flag value to avoid repeated env var lookups
+_DEBUG_API_CACHE = None
+
+
+def is_debug_mode():
+    """
+    Check if debug mode is enabled via AIDER_DEBUG_API environment variable.
+    
+    Returns True if AIDER_DEBUG_API is set to any non-empty value.
+    Caches the result for performance.
+    """
+    global _DEBUG_API_CACHE
+    if _DEBUG_API_CACHE is None:
+        _DEBUG_API_CACHE = bool(os.environ.get("AIDER_DEBUG_API"))
+    return _DEBUG_API_CACHE
+
+
+def debug_print(*args, **kwargs):
+    """
+    Print debug message to stderr if debug mode is enabled.
+    
+    Usage:
+        debug_print("Debug message")
+        debug_print("Key:", value)
+    """
+    if is_debug_mode():
+        import sys
+        print(*args, file=sys.stderr, **kwargs)
+
+
 def touch_file(fname):
     try:
         fname = Path(fname)
@@ -47,7 +81,22 @@ def is_image_file(fname):
 
 
 def split_chat_history_markdown(text):
-    return []
+    """Split chat history from markdown format."""
+    messages = []
+    # Simple parsing - look for ## User: and ## Assistant: headers
+    import re
+    
+    pattern = r'## (User|Assistant):\s*\n(.*?)(?=## (User|Assistant):|$)'
+    matches = re.findall(pattern, text, re.DOTALL)
+    
+    for role, content, _ in matches:
+        role_lower = role.lower()
+        if role_lower == 'user':
+            messages.append({'role': 'user', 'content': content.strip()})
+        elif role_lower == 'assistant':
+            messages.append({'role': 'assistant', 'content': content.strip()})
+    
+    return messages
 
 
 def show_messages(messages):

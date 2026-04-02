@@ -1,143 +1,193 @@
-"""Minimalist entry point for aider-minimal-agentic."""
+#!/usr/bin/env python
+"""
+Simplified main entry point for minimal_aider.
+
+Removed: git integration, analytics, config file loading, version checking.
+Kept: Core initialization, file handling, coder creation, message loop.
+"""
 
 import os
 import sys
+from pathlib import Path
 
-from aider import models
+from dotenv import load_dotenv
+
+from aider import __version__
 from aider.args import get_parser
-from aider.commands import SwitchCoder
+from aider.coder import Coder
 from aider.io import InputOutput
+from aider.llm_client import Model, register_models
 from aider.mcp import load_mcp_servers
+from aider.utils import split_chat_history_markdown
+
+from aider.dump import dump  # noqa: F401
 
 
-def main(argv=None):
+def load_dotenv_files():
+    """Load .env file from current directory."""
+    dotenv_path = Path(".env")
+    if dotenv_path.exists():
+        load_dotenv(dotenv_path, override=True)
+        return [str(dotenv_path)]
+    return []
+
+
+def main(argv=None, input=None, output=None, return_coder=False):
+    """Main entry point."""
     if argv is None:
         argv = sys.argv[1:]
 
-    parser = get_parser([], None)
-    args, unknown = parser.parse_known_args(argv)
+    # Parse arguments
+    parser = get_parser()
     args = parser.parse_args(argv)
 
-    # Set API keys from --api-key arguments
+    # Load .env files
+    loaded_dotenvs = load_dotenv_files()
+
+    # Re-parse to include env vars
+    args = parser.parse_args(argv)
+
+    if args.verbose:
+        print("Loaded .env files:", loaded_dotenvs)
+
+    # Set up API key
     if args.api_key:
-        for api_setting in args.api_key:
-            try:
-                provider, key = api_setting.split("=", 1)
-                env_var = f"{provider.strip().upper()}_API_KEY"
-                os.environ[env_var] = key.strip()
-            except ValueError:
-                print(f"Invalid --api-key format: {api_setting}", file=sys.stderr)
-                return 1
+        os.environ["ANTHROPIC_API_KEY"] = args.api_key
+    if args.base_url:
+        os.environ["ANTHROPIC_BASE_URL"] = args.base_url
 
-    if args.anthropic_api_key:
-        os.environ["ANTHROPIC_API_KEY"] = args.anthropic_api_key
-
-    if args.openai_api_key:
-        os.environ["OPENAI_API_KEY"] = args.openai_api_key
-
-    if args.timeout:
-        models.request_timeout = args.timeout
+    # Check for API key
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        print("Error: ANTHROPIC_API_KEY not set.", file=sys.stderr)
+        print("Set it via --api-key, ANTHROPIC_API_KEY env var, or .env file.", file=sys.stderr)
+        return 1
 
     # Create IO
     io = InputOutput(
         pretty=True,
         yes_always=args.yes_always,
-        encoding=args.encoding,
+        input=input,
+        output=output,
+        chat_history_file=args.chat_history_file,
     )
 
-    # Register models from user-specified settings/metadata files
-    model_settings_fnames = [args.model_settings_file] if args.model_settings_file else []
-    model_metadata_fnames = [args.model_metadata_file] if args.model_metadata_file else []
-    if model_settings_fnames:
-        models.register_models(model_settings_fnames)
-    if model_metadata_fnames:
-        models.register_custom_models(model_metadata_fnames)
+    io.rule()
 
-    # Determine model
-    model_name = args.model or models.DEFAULT_MODEL_NAME
+    # Load model settings
+    model_settings_files = []
+    if Path(args.model_settings_file).exists():
+        model_settings_files.append(args.model_settings_file)
 
-    # Handle aliases
-    if args.alias:
-        for alias_def in args.alias:
-            parts = alias_def.split(":", 1)
-            if len(parts) == 2:
-                models.MODEL_ALIASES[parts[0].strip()] = parts[1].strip()
+    if model_settings_files:
+        try:
+            register_models(model_settings_files)
+            if args.verbose:
+                io.tool_output(f"Loaded model settings from: {model_settings_files}")
+        except Exception as e:
+            io.tool_error(f"Error loading model settings: {e}")
 
-    main_model = models.Model(model_name)
+    # Create model
+    model_name = args.model or "claude-sonnet-4-20250514"
+    main_model = Model(model_name, verbose=args.verbose)
 
-    # Process MCP servers
-    mcp_servers = None
-    if args.mcp_servers or args.mcp_servers_file:
-        mcp_servers = load_mcp_servers(args.mcp_servers, args.mcp_servers_file)
+    if args.verbose:
+        io.tool_output(f"Using model: {main_model.name}")
+
+    # Check if model has required keys
+    if main_model.missing_keys:
+        io.tool_error(f"Missing API keys: {main_model.missing_keys}")
+        return 1
+
+    # Set thinking tokens if specified
+    if args.thinking_tokens is not None:
+        main_model.set_thinking_tokens(args.thinking_tokens)
 
     # Collect files
     all_files = args.files + (args.file or [])
-    fnames = [str(os.path.abspath(f)) for f in all_files]
+    fnames = [str(Path(fn).resolve()) for fn in all_files]
 
-    # Import Coder here to avoid circular imports at module level
-    from aider.coders import Coder
+    read_only_fnames = []
+    for fn in args.read or []:
+        path = Path(fn).expanduser().resolve()
+        if path.is_dir():
+            read_only_fnames.extend(str(f) for f in path.rglob("*") if f.is_file())
+        else:
+            read_only_fnames.append(str(path))
 
-    # Default to "ask" format since we only have ask/whole/diff coders
-    edit_format = args.edit_format or "ask"
+    # Load MCP servers
+    mcp_servers = load_mcp_servers(args.mcp_servers, args.mcp_servers_file, io, args.verbose)
 
-    # Create the coder
+    if mcp_servers and args.verbose:
+        io.tool_output(f"Loaded {len(mcp_servers)} MCP server(s)")
+
+    # Restore chat history if requested
+    done_messages = []
+    if args.restore_chat_history:
+        history_md = io.read_text(args.chat_history_file)
+        if history_md:
+            done_messages = split_chat_history_markdown(history_md)
+            if args.verbose:
+                io.tool_output(f"Restored {len(done_messages)} messages from history")
+
+    # Create Coder
     try:
-        coder = Coder.create(
+        coder = Coder(
             main_model=main_model,
-            edit_format=edit_format,
             io=io,
-            fnames=fnames,
-            auto_commits=False,
-            dirty_commits=False,
-            use_git=False,
+            allowed_fnames=fnames,
+            read_only_fnames=read_only_fnames,
+            stream=args.stream,
             verbose=args.verbose,
+            done_messages=done_messages,
             mcp_servers=mcp_servers,
-            suggest_shell_commands=getattr(args, "suggest_shell_commands", True),
-            chat_language=args.chat_language,
         )
     except Exception as e:
-        io.tool_error(f"Failed to create coder: {e}")
-        if args.verbose:
-            import traceback
-            traceback.print_exc()
+        io.tool_error(f"Error creating coder: {e}")
         return 1
 
-    coder.show_announcements()
+    if return_coder:
+        return coder
 
-    # Handle --message mode
+    # Exit if requested
+    if args.exit:
+        return 0
+
+    # Handle single message
     if args.message:
         io.add_to_input_history(args.message)
-        try:
-            coder.run(with_message=args.message)
-        except SwitchCoder:
-            pass
-        return
+        io.tool_output()
+        coder.run(with_message=args.message)
+        return 0
 
     if args.message_file:
-        message = io.read_text(args.message_file)
-        if message is None:
-            io.tool_error(f"Could not read message file: {args.message_file}")
+        try:
+            message_from_file = io.read_text(args.message_file)
+            io.tool_output()
+            coder.run(with_message=message_from_file)
+        except FileNotFoundError:
+            io.tool_error(f"Message file not found: {args.message_file}")
             return 1
-        coder.run(with_message=message)
-        return
+        except IOError as e:
+            io.tool_error(f"Error reading message file: {e}")
+            return 1
+        return 0
 
-    # Interactive loop
+    # Interactive mode
+    print(f"Aider v{__version__} - Model: {main_model.name}")
+    print(f"Files available: {len(fnames)} (not loaded until requested)")
+    if read_only_fnames:
+        print(f"Read-only files: {len(read_only_fnames)}")
+    if mcp_servers:
+        print(f"MCP servers: {len(mcp_servers)}")
+    print()
+    print("Type your message, /add <file> to load a file, or /quit to exit.")
+    print()
+
     while True:
         try:
             coder.run()
-            return
-        except SwitchCoder as switch:
-            kwargs = dict(io=io, from_coder=coder)
-            kwargs.update(switch.kwargs)
-            if "show_announcements" in kwargs:
-                del kwargs["show_announcements"]
-            coder = Coder.create(**kwargs)
-            if switch.kwargs.get("show_announcements") is not False:
-                coder.show_announcements()
+            return 0
         except KeyboardInterrupt:
-            io.tool_warning("\nGoodbye!")
-            return
+            break
 
-
-if __name__ == "__main__":
-    sys.exit(main() or 0)
+    return 0

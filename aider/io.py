@@ -2,7 +2,34 @@ import os
 import sys
 
 
+# ANSI color codes
+class Colors:
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+    # Foreground colors
+    BLACK = "\033[30m"
+    RED = "\033[31m"
+    GREEN = "\033[32m"
+    YELLOW = "\033[33m"
+    BLUE = "\033[34m"
+    MAGENTA = "\033[35m"
+    CYAN = "\033[36m"
+    WHITE = "\033[37m"
+    # Bright colors
+    BRIGHT_BLACK = "\033[90m"   # Gray
+    BRIGHT_RED = "\033[91m"
+    BRIGHT_GREEN = "\033[92m"
+    BRIGHT_YELLOW = "\033[93m"
+    BRIGHT_BLUE = "\033[94m"
+    BRIGHT_MAGENTA = "\033[95m"
+    BRIGHT_CYAN = "\033[96m"
+    BRIGHT_WHITE = "\033[97m"
+
+
 class InputOutput:
+    """Input/Output handler with colored output support."""
+    
     def __init__(self, pretty=True, yes_always=False, input_history_file=None,
                  chat_history_file=None, input=None, output=None, **kwargs):
         self.pretty = pretty
@@ -13,17 +40,91 @@ class InputOutput:
         self.chat_history_file = chat_history_file
         self.multiline_mode = False
         self.placeholder = None
+        self._use_color = pretty and os.environ.get("NO_COLOR") is None
 
+    def _colorize(self, text, color):
+        """Apply color if pretty mode is enabled."""
+        if self._use_color:
+            return f"{color}{text}{Colors.RESET}"
+        return text
+
+    def _prefix(self, label, color):
+        """Create a colored prefix label."""
+        return self._colorize(f"[{label}]", color)
+
+    # === Standard Output Methods ===
+    
     def tool_output(self, msg="", bold=False, log_only=False, strip=True):
+        """General tool output (neutral)."""
         if not log_only:
             print(msg)
 
     def tool_error(self, msg, strip=True):
-        print(msg, file=sys.stderr)
+        """Error output (red)."""
+        print(self._colorize(msg, Colors.RED), file=sys.stderr)
 
     def tool_warning(self, msg):
-        print(msg, file=sys.stderr)
+        """Warning output (yellow)."""
+        print(self._colorize(msg, Colors.YELLOW), file=sys.stderr)
 
+    # === Normalized System Messages ===
+    
+    def action(self, msg):
+        """Action in progress (dim/gray)."""
+        print(self._colorize(msg, Colors.BRIGHT_BLACK))
+
+    def success(self, msg):
+        """Success confirmation (green)."""
+        print(self._colorize(msg, Colors.GREEN))
+
+    def info(self, msg):
+        """Informational message (cyan)."""
+        print(self._colorize(msg, Colors.CYAN))
+
+    # === File Operation Messages ===
+    
+    def file_reading(self, filepath):
+        """File being read."""
+        rel_path = filepath if isinstance(filepath, str) else str(filepath)
+        print(f"{self._prefix('read', Colors.BRIGHT_BLACK)} {rel_path}")
+
+    def file_added(self, filepath):
+        """File added to context."""
+        rel_path = filepath if isinstance(filepath, str) else str(filepath)
+        print(f"{self._prefix('added', Colors.GREEN)} {rel_path}")
+
+    def file_dropped(self, filepath):
+        """File dropped from context."""
+        rel_path = filepath if isinstance(filepath, str) else str(filepath)
+        print(f"{self._prefix('dropped', Colors.YELLOW)} {rel_path}")
+
+    def file_created(self, filepath):
+        """File created."""
+        rel_path = filepath if isinstance(filepath, str) else str(filepath)
+        print(f"{self._prefix('created', Colors.GREEN)} {rel_path}")
+
+    def file_edited(self, filepath):
+        """File edited."""
+        rel_path = filepath if isinstance(filepath, str) else str(filepath)
+        print(f"{self._prefix('edited', Colors.GREEN)} {rel_path}")
+
+    def file_deleted(self, filepath):
+        """File deleted."""
+        rel_path = filepath if isinstance(filepath, str) else str(filepath)
+        print(f"{self._prefix('deleted', Colors.RED)} {rel_path}")
+
+    # === Context Messages ===
+    
+    def files_allowed(self, count):
+        """Files added to allowed list (from CLI)."""
+        print(f"{self._prefix('system', Colors.CYAN)} {count} file(s) available (use /add or read_file to include in context)")
+
+    def files_in_context(self, count):
+        """Show number of files in context."""
+        print(f"{self._prefix('context', Colors.CYAN)} {count} file(s) in conversation")
+
+    # === Input Methods ===
+    
     def user_input(self, msg, log_only=True):
         pass
 
@@ -44,7 +145,7 @@ class InputOutput:
         try:
             with open(path, "r", encoding=self.encoding) as f:
                 return f.read()
-        except (OSError, FileNotFoundError):
+        except (OSError, FileNotFoundError, UnicodeDecodeError):
             return None
 
     def write_text(self, path, content):

@@ -1,0 +1,391 @@
+"""
+Anthropic SDK Tools for structured file editing.
+
+This module defines tools that Claude can call for file operations,
+replacing text-based SEARCH/REPLACE parsing with structured JSON.
+"""
+
+import json
+from dataclasses import dataclass, asdict
+from typing import List, Optional, Dict, Any
+from pathlib import Path
+
+
+@dataclass
+class FileEdit:
+    """A single file edit operation."""
+    path: str
+    search: str
+    replace: str
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "path": self.path,
+            "search": self.search,
+            "replace": self.replace
+        }
+
+
+@dataclass
+class FileCreate:
+    """Create a new file."""
+    path: str
+    content: str
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "path": self.path,
+            "content": self.content
+        }
+
+
+@dataclass
+class FileDelete:
+    """Delete a file."""
+    path: str
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return {"path": self.path}
+
+
+# Tool definitions for Anthropic API
+FILE_EDITING_TOOLS = [
+    {
+        "name": "read_file",
+        "description": """Read the content of a file.
+        
+Use this tool to access file content when you need to review or analyze code.
+You can only read files that have been made available to you - the user will specify which files you can access.
+
+Use this when:
+- You need to understand existing code before making changes
+- The user asks about specific files
+- You need to gather context before proposing edits""",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The relative path to the file to read"
+                }
+            },
+            "required": ["path"]
+        }
+    },
+
+    {
+        "name": "edit_file",
+        "description": """Apply an edit to an existing file using SEARCH/REPLACE.
+        
+The search parameter must EXACTLY match the current file content, including:
+- All whitespace (spaces, tabs, newlines)
+- Comments and docstrings
+- Indentation
+
+Use empty string for search to append to end of file.""",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The relative path to the file to edit"
+                },
+                "search": {
+                    "type": "string",
+                    "description": "The exact text to search for. Use empty string to append."
+                },
+                "replace": {
+                    "type": "string",
+                    "description": "The replacement text"
+                }
+            },
+            "required": ["path", "search", "replace"]
+        }
+    },
+    {
+        "name": "create_file",
+        "description": "Create a new file with the given content.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The relative path for the new file"
+                },
+                "content": {
+                    "type": "string",
+                    "description": "The full content of the new file"
+                }
+            },
+            "required": ["path", "content"]
+        }
+    },
+    {
+        "name": "delete_file",
+        "description": "Delete a file from the project.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The relative path to the file to delete"
+                }
+            },
+            "required": ["path"]
+        }
+    },
+    {
+        "name": "rename_file",
+        "description": "Rename or move a file.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "old_path": {
+                    "type": "string",
+                    "description": "The current relative path"
+                },
+                "new_path": {
+                    "type": "string",
+                    "description": "The new relative path"
+                }
+            },
+            "required": ["old_path", "new_path"]
+        }
+    }
+]
+
+
+class ToolExecutor:
+    """Executes file editing tools and tracks results."""
+    
+    def __init__(self, io, backup_manager, root="."):
+        self.io = io
+        self.backup_manager = backup_manager
+        self.root = Path(root)
+        self.results = []
+    
+    def execute_tool_calls(self, tool_calls: List[Any]) -> List[Dict[str, Any]]:
+        """
+        Execute a list of tool calls and return results.
+        
+        Args:
+            tool_calls: List of tool call objects from Claude's response
+            
+        Returns:
+            List of tool result messages for sending back to Claude.
+            Each tool result is a user message with content block(s).
+        """
+        tool_results = []
+        
+        for tool_call in tool_calls:
+            result = self._execute_single_tool(tool_call)
+            # Anthropic API format: tool results are content blocks in a user message
+            tool_results.append({
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tool_call.id,
+                        "content": result
+                    }
+                ]
+            })
+        
+        return tool_results
+    
+    def _execute_single_tool(self, tool_call) -> str:
+        """Execute a single tool call."""
+        import json
+        
+        # Handle both AdapterToolCall (function.name/arguments) and Mock/Anthropic format (name/input)
+        # Check for AdapterToolCall format first (has function attribute with name and arguments)
+        func = getattr(tool_call, 'function', None)
+        if func is not None:
+            func_name = getattr(func, 'name', None)
+            func_args = getattr(func, 'arguments', None)
+            # Make sure we have actual string values, not Mock objects
+            if isinstance(func_name, str) and func_name:
+                tool_name = func_name
+                arguments = json.loads(func_args) if isinstance(func_args, str) and func_args else {}
+            else:
+                # function attribute exists but doesn't have valid data, fall through
+                tool_name = None
+                arguments = {}
+        
+        # Check for direct name/input format (Anthropic SDK or Mock)
+        if not tool_name:
+            direct_name = getattr(tool_call, 'name', None)
+            direct_input = getattr(tool_call, 'input', None)
+            if isinstance(direct_name, str) and direct_name:
+                tool_name = direct_name
+                arguments = direct_input if direct_input else {}
+        
+        try:
+            if tool_name == "read_file":
+                return self._read_file(arguments)
+            elif tool_name == "edit_file":
+                return self._edit_file(arguments)
+            elif tool_name == "create_file":
+                return self._create_file(arguments)
+            elif tool_name == "delete_file":
+                return self._delete_file(arguments)
+            elif tool_name == "rename_file":
+                return self._rename_file(arguments)
+            else:
+                return f"Error: Unknown tool '{tool_name}'"
+        except Exception as e:
+            return f"Error executing {tool_name}: {str(e)}"
+    
+    def _edit_file(self, args: Dict[str, Any]) -> str:
+        """Execute edit_file tool."""
+        from aider.editblock import do_replace
+        
+        path = args["path"]
+        search = args["search"]
+        replace = args["replace"]
+        
+        abs_path = self.root / path
+        abs_path = abs_path.resolve()
+        
+        # Check if file exists
+        if not abs_path.exists():
+            return f"Error: File '{path}' does not exist"
+        
+        # Read current content
+        current_content = self.io.read_text(str(abs_path)) or ""
+        
+        # Backup before edit
+        self.backup_manager.backup_file(str(abs_path))
+        
+        # Apply edit
+        new_content = do_replace(str(abs_path), current_content, search, replace)
+        
+        if new_content is None:
+            # Try to provide helpful error message
+            from aider.editblock import find_similar_lines
+            similar = find_similar_lines(search, current_content, threshold=0.5)
+            
+            error_msg = "SEARCH block did not match exactly."
+            if similar:
+                error_msg += f"\n\nDid you mean:\n```\n{similar}\n```"
+            return f"Error: {error_msg}"
+        
+        # Write new content
+        self.io.write_text(str(abs_path), new_content)
+        
+        return f"Successfully edited '{path}'"
+    
+    def _create_file(self, args: Dict[str, Any]) -> str:
+        """Execute create_file tool."""
+        path = args["path"]
+        content = args["content"]
+        
+        abs_path = self.root / path
+        abs_path = abs_path.resolve()
+        
+        # Check if file already exists
+        if abs_path.exists():
+            return f"Error: File '{path}' already exists. Use edit_file to modify it."
+        
+        # Create parent directories if needed
+        abs_path.parent.mkdir(parents=True, exist_ok=True)
+        
+        # Backup (records that file didn't exist)
+        self.backup_manager.backup_file(str(abs_path))
+        
+        # Write file
+        self.io.write_text(str(abs_path), content)
+        
+        return f"Successfully created '{path}'"
+    
+    def _delete_file(self, args: Dict[str, Any]) -> str:
+        """Execute delete_file tool."""
+        path = args["path"]
+        
+        abs_path = self.root / path
+        abs_path = abs_path.resolve()
+        
+        if not abs_path.exists():
+            return f"Error: File '{path}' does not exist"
+        
+        # Backup before delete
+        self.backup_manager.backup_file(str(abs_path))
+        
+        # Delete file
+        abs_path.unlink()
+        
+        return f"Successfully deleted '{path}'"
+    
+    def _rename_file(self, args: Dict[str, Any]) -> str:
+        """Execute rename_file tool."""
+        old_path = args["old_path"]
+        new_path = args["new_path"]
+        
+        old_abs = (self.root / old_path).resolve()
+        new_abs = (self.root / new_path).resolve()
+        
+        if not old_abs.exists():
+            return f"Error: Source file '{old_path}' does not exist"
+        
+        if new_abs.exists():
+            return f"Error: Destination '{new_path}' already exists"
+        
+        # Backup both (old will be deleted, new will be created)
+        self.backup_manager.backup_file(str(old_abs))
+        self.backup_manager.backup_file(str(new_abs))
+        
+        # Rename
+        old_abs.rename(new_abs)
+        
+        return f"Successfully renamed '{old_path}' to '{new_path}'"
+    
+    def _read_file(self, args: Dict[str, Any]) -> str:
+        """Execute read_file tool."""
+        path = args["path"]
+        
+        abs_path = self.root / path
+        abs_path = abs_path.resolve()
+        
+        # Security check: ensure path is within root
+        try:
+            abs_path.relative_to(self.root.resolve())
+        except ValueError:
+            return f"Error: Access denied - '{path}' is outside the allowed directory"
+        
+        if not abs_path.exists():
+            return f"Error: File '{path}' does not exist"
+        
+        if not abs_path.is_file():
+            return f"Error: '{path}' is not a file"
+        
+        # Read file content
+        content = self.io.read_text(str(abs_path))
+        
+        if content is None:
+            return f"Error: Could not read '{path}'"
+        
+        # Return content with metadata
+        return content
+
+
+def convert_tool_calls_to_messages(tool_calls: List[Any]) -> List[Dict[str, Any]]:
+    """
+    Convert tool calls from Claude's response to message format.
+    
+    This creates the assistant message containing tool calls
+    that should be added to conversation history.
+    """
+    tool_use_blocks = []
+    
+    for tool_call in tool_calls:
+        tool_use_blocks.append({
+            "type": "tool_use",
+            "id": tool_call.id,
+            "name": tool_call.name,
+            "input": tool_call.input
+        })
+    
+    return [{
+        "role": "assistant",
+        "content": tool_use_blocks
+    }]
