@@ -710,4 +710,27 @@ The codebase is functional but requires significant refactoring to be maintainab
 
 ---
 
+## Post-Review Action: Coder God Class Decomposition (2026-04-03)
+
+The critical "God Class" issue identified in Finding #1 was addressed by decomposing the `Coder` class into four collaborator classes via composition. A full suite of 65 "refactor guardian" tests was written first (Step 0) to lock in observed behavior, then each collaborator was extracted in sequence while keeping all tests green.
+
+**New files created:**
+
+| File | Responsibility | Lines |
+|------|----------------|-------|
+| `aider/file_manager.py` | File set tracking (`abs_fnames`, `allowed_fnames`), path resolution, content retrieval, fence selection | ~168 |
+| `aider/edit_applier.py` | SEARCH/REPLACE block parsing, applying, failure reporting, linting, backup lifecycle | ~176 |
+| `aider/message_builder.py` | `ChatChunks` dataclass, system prompt assembly, readonly/chat file messages | ~182 |
+| `aider/tool_processor.py` | Tool call dispatch (`read_file`, edit tools, MCP), tool list management, `apply_tool_calls` | ~385 |
+
+**Result:** `coder.py` reduced from ~1456 to ~1017 lines (30% reduction). Backward compatibility is maintained through property delegations on `Coder` (`abs_fnames`, `root`, `fence`, `dry_run`, `backup_manager`, `num_tool_calls`, `max_tool_calls`, `mcp_tools`) so that all existing tests and `aider/main.py` continue to work unchanged. The guardian test suite (65 tests across 4 files) runs alongside the existing tests and confirms behavioral equivalence at every step.
+
+**Remaining items from this review not yet addressed:**
+- Split `llm_client.py` (Finding #2)
+- Standardize error handling (Finding #4)
+- Dependency injection beyond constructor injection (Finding #5)
+- Further reduction of `coder.py` below 1000 lines (streaming, slash commands, agentic loop)
+
+---
+
 **End of Architectural Review**

@@ -15,6 +15,8 @@ from contextlib import AsyncExitStack
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from aider.prompts import Prompts
+
 
 class McpServer:
     """
@@ -69,36 +71,38 @@ class McpServer:
 
 def _parse_mcp_servers_from_json_string(json_string, io, verbose=False):
     """Parse MCP servers from a JSON string."""
+    prompts = Prompts.get()
     servers = []
 
     try:
         config = json.loads(json_string)
         if verbose:
-            io.tool_output("Loading MCP servers from provided JSON string")
+            io.tool_output(prompts.ui.mcp_loading_from_string)
 
         if "mcpServers" in config:
             for name, server_config in config["mcpServers"].items():
                 if verbose:
-                    io.tool_output(f"Loading MCP server: {name}")
+                    io.tool_output(prompts.ui.mcp_loading_server.format(name=name))
 
                 server_config["name"] = name
                 servers.append(McpServer(server_config))
 
             if verbose:
-                io.tool_output(f"Loaded {len(servers)} MCP servers from JSON string")
+                io.tool_output(prompts.ui.mcp_loaded_from_string.format(count=len(servers)))
             return servers
         else:
-            io.tool_warning("No 'mcpServers' key found in MCP config JSON string")
+            io.tool_warning(prompts.ui.mcp_no_servers_key_string)
     except json.JSONDecodeError:
-        io.tool_error("Invalid JSON in MCP config string")
+        io.tool_error(prompts.ui.mcp_invalid_json_string)
     except Exception as e:
-        io.tool_error(f"Error loading MCP config from string: {e}")
+        io.tool_error(prompts.ui.mcp_error_loading_string.format(error=e))
 
     return servers
 
 
 def _parse_mcp_servers_from_file(file_path, io, verbose=False):
     """Parse MCP servers from a JSON file."""
+    prompts = Prompts.get()
     servers = []
 
     try:
@@ -106,27 +110,27 @@ def _parse_mcp_servers_from_file(file_path, io, verbose=False):
             config = json.load(f)
 
         if verbose:
-            io.tool_output(f"Loading MCP servers from file: {file_path}")
+            io.tool_output(prompts.ui.mcp_loading_from_file.format(path=file_path))
 
         if "mcpServers" in config:
             for name, server_config in config["mcpServers"].items():
                 if verbose:
-                    io.tool_output(f"Loading MCP server: {name}")
+                    io.tool_output(prompts.ui.mcp_loading_server.format(name=name))
 
                 server_config["name"] = name
                 servers.append(McpServer(server_config))
 
             if verbose:
-                io.tool_output(f"Loaded {len(servers)} MCP servers from {file_path}")
+                io.tool_output(prompts.ui.mcp_loaded_from_file.format(count=len(servers), path=file_path))
             return servers
         else:
-            io.tool_warning(f"No 'mcpServers' key found in MCP config file: {file_path}")
+            io.tool_warning(prompts.ui.mcp_no_servers_key_file.format(path=file_path))
     except FileNotFoundError:
-        io.tool_warning(f"MCP config file not found: {file_path}")
+        io.tool_warning(prompts.ui.mcp_file_not_found.format(path=file_path))
     except json.JSONDecodeError:
-        io.tool_error(f"Invalid JSON in MCP config file: {file_path}")
+        io.tool_error(prompts.ui.mcp_invalid_json_file.format(path=file_path))
     except Exception as e:
-        io.tool_error(f"Error loading MCP config from file: {e}")
+        io.tool_error(prompts.ui.mcp_error_loading_file.format(error=e))
 
     return servers
 

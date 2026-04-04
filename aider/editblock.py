@@ -8,26 +8,28 @@ import difflib
 import re
 from pathlib import Path
 
-DEFAULT_FENCE = ("`" * 3, "`" * 3)
+from aider.prompts import Prompts
+
+# Get prompts instance
+_prompts = Prompts.get()
+
+DEFAULT_FENCE = _prompts.editblock.default_fence
 
 # Regex patterns for parsing SEARCH/REPLACE blocks
-HEAD = r"^<{5,9} SEARCH>?\s*$"
-DIVIDER = r"^={5,9}\s*$"
-UPDATED = r"^>{5,9} REPLACE\s*$"
+HEAD = str(_prompts.editblock.head_pattern)
+DIVIDER = str(_prompts.editblock.divider_pattern)
+UPDATED = str(_prompts.editblock.updated_pattern)
 
-HEAD_ERR = "<<<<<<< SEARCH"
-DIVIDER_ERR = "======="
-UPDATED_ERR = ">>>>>>> REPLACE"
+HEAD_ERR = _prompts.editblock.head_err
+DIVIDER_ERR = _prompts.editblock.divider_err
+UPDATED_ERR = _prompts.editblock.updated_err
 
 separators = "|".join([HEAD, DIVIDER, UPDATED])
 split_re = re.compile(r"^((?:" + separators + r")[ ]*\n)", re.MULTILINE | re.DOTALL)
 
-triple_backticks = "`" * 3
+triple_backticks = str(_prompts.editblock.triple_backticks)
 
-missing_filename_err = (
-    "Bad/missing filename. The filename must be alone on the line before the opening fence"
-    " {fence[0]}"
-)
+missing_filename_err = _prompts.errors.missing_filename
 
 
 class SearchReplaceError(ValueError):
@@ -119,7 +121,7 @@ def try_dotdotdots(whole, part, replace):
     replace_pieces = re.split(dots_re, replace)
 
     if len(part_pieces) != len(replace_pieces):
-        raise ValueError("Unpaired ... in SEARCH/REPLACE block")
+        raise ValueError(_prompts.errors.unpaired_dots)
 
     if len(part_pieces) == 1:
         # No dots in this edit block
@@ -129,7 +131,7 @@ def try_dotdotdots(whole, part, replace):
     all_dots_match = all(part_pieces[i] == replace_pieces[i] for i in range(1, len(part_pieces), 2))
 
     if not all_dots_match:
-        raise ValueError("Unmatched ... in SEARCH/REPLACE block")
+        raise ValueError(_prompts.errors.unmatched_dots)
 
     # Keep only the non-... pieces
     part_pieces = [part_pieces[i] for i in range(0, len(part_pieces), 2)]
@@ -148,9 +150,9 @@ def try_dotdotdots(whole, part, replace):
             continue
 
         if whole.count(part) == 0:
-            raise ValueError(f"Could not find text to replace: {part[:50]}...")
+            raise ValueError(_prompts.errors.could_not_find.format(text=part[:50]))
         if whole.count(part) > 1:
-            raise ValueError(f"Found multiple matches for: {part[:50]}...")
+            raise ValueError(_prompts.errors.multiple_matches.format(text=part[:50]))
 
         whole = whole.replace(part, replace, 1)
 
@@ -388,10 +390,7 @@ def find_original_update_blocks(content, fence=DEFAULT_FENCE, valid_fnames=None)
         line = lines[i]
 
         # Check for shell code blocks (skip them)
-        shell_starts = [
-            "```bash", "```sh", "```shell", "```cmd", "```batch",
-            "```powershell", "```ps1", "```zsh", "```fish", "```ksh",
-        ]
+        shell_starts = _prompts.editblock.shell_starts
 
         # Check if the next line or the one after that is an editblock
         next_is_editblock = (
@@ -434,7 +433,7 @@ def find_original_update_blocks(content, fence=DEFAULT_FENCE, valid_fnames=None)
                     i += 1
 
                 if i >= len(lines) or not divider_pattern.match(lines[i].strip()):
-                    raise ValueError(f"Expected `{DIVIDER_ERR}`")
+                    raise ValueError(_prompts.errors.expected_divider.format(divider=DIVIDER_ERR))
 
                 # Collect REPLACE content
                 updated_text = []
@@ -450,7 +449,9 @@ def find_original_update_blocks(content, fence=DEFAULT_FENCE, valid_fnames=None)
                     updated_pattern.match(lines[i].strip())
                     or divider_pattern.match(lines[i].strip())
                 ):
-                    raise ValueError(f"Expected `{UPDATED_ERR}` or `{DIVIDER_ERR}`")
+                    raise ValueError(_prompts.errors.expected_updated.format(
+                        updated=UPDATED_ERR, divider=DIVIDER_ERR
+                    ))
 
                 yield filename, "".join(original_text), "".join(updated_text)
 

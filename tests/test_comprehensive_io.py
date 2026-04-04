@@ -130,18 +130,15 @@ class TestInputOutputFileOperations:
         
         assert test_file.read_text() == "new content"
 
-    def test_write_text_does_not_create_directories(self, tmp_path):
-        """Test that write_text does not create parent directories (known limitation)."""
+    def test_write_text_creates_directories(self, tmp_path):
+        """Test that write_text creates parent directories automatically."""
         nested_file = tmp_path / "a" / "b" / "c" / "file.txt"
         
         io = InputOutput()
-        # This will fail because directories don't exist
-        # This is a known limitation of the simple implementation
-        try:
-            io.write_text(str(nested_file), "content")
-            assert False, "Should have raised an error"
-        except (FileNotFoundError, OSError):
-            pass  # Expected
+        io.write_text(str(nested_file), "content")
+        
+        assert nested_file.exists()
+        assert nested_file.read_text() == "content"
 
 
 class TestInputOutputConfirmations:

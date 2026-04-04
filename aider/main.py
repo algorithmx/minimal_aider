@@ -18,6 +18,7 @@ from aider.coder import Coder
 from aider.io import InputOutput
 from aider.llm_client import Model, register_models
 from aider.mcp import load_mcp_servers
+from aider.prompts import Prompts
 from aider.utils import split_chat_history_markdown
 
 from aider.dump import dump  # noqa: F401
@@ -34,6 +35,8 @@ def load_dotenv_files():
 
 def main(argv=None, input=None, output=None, return_coder=False):
     """Main entry point."""
+    prompts = Prompts.get()
+    
     if argv is None:
         argv = sys.argv[1:]
 
@@ -58,8 +61,8 @@ def main(argv=None, input=None, output=None, return_coder=False):
 
     # Check for API key
     if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("Error: ANTHROPIC_API_KEY not set.", file=sys.stderr)
-        print("Set it via --api-key, ANTHROPIC_API_KEY env var, or .env file.", file=sys.stderr)
+        print(prompts.errors.api_key_not_set, file=sys.stderr)
+        print(prompts.errors.api_key_help, file=sys.stderr)
         return 1
 
     # Create IO
@@ -82,20 +85,20 @@ def main(argv=None, input=None, output=None, return_coder=False):
         try:
             register_models(model_settings_files)
             if args.verbose:
-                io.tool_output(f"Loaded model settings from: {model_settings_files}")
+                io.tool_output(prompts.ui.loaded_model_settings.format(files=model_settings_files))
         except Exception as e:
-            io.tool_error(f"Error loading model settings: {e}")
+            io.tool_output(prompts.ui.error_loading_model_settings.format(error=e))
 
     # Create model
     model_name = args.model or "claude-sonnet-4-20250514"
     main_model = Model(model_name, verbose=args.verbose)
 
     if args.verbose:
-        io.tool_output(f"Using model: {main_model.name}")
+        io.tool_output(prompts.ui.using_model.format(model_name=main_model.name))
 
     # Check if model has required keys
     if main_model.missing_keys:
-        io.tool_error(f"Missing API keys: {main_model.missing_keys}")
+        io.tool_error(prompts.errors.missing_api_keys.format(keys=main_model.missing_keys))
         return 1
 
     # Set thinking tokens if specified
@@ -118,7 +121,7 @@ def main(argv=None, input=None, output=None, return_coder=False):
     mcp_servers = load_mcp_servers(args.mcp_servers, args.mcp_servers_file, io, args.verbose)
 
     if mcp_servers and args.verbose:
-        io.tool_output(f"Loaded {len(mcp_servers)} MCP server(s)")
+        io.tool_output(prompts.ui.mcp_loaded_count.format(count=len(mcp_servers)))
 
     # Restore chat history if requested
     done_messages = []
@@ -127,7 +130,7 @@ def main(argv=None, input=None, output=None, return_coder=False):
         if history_md:
             done_messages = split_chat_history_markdown(history_md)
             if args.verbose:
-                io.tool_output(f"Restored {len(done_messages)} messages from history")
+                io.tool_output(prompts.ui.restored_messages.format(count=len(done_messages)))
 
     # Create Coder
     try:
@@ -142,7 +145,7 @@ def main(argv=None, input=None, output=None, return_coder=False):
             mcp_servers=mcp_servers,
         )
     except Exception as e:
-        io.tool_error(f"Error creating coder: {e}")
+        io.tool_error(prompts.ui.error_creating_coder.format(error=e))
         return 1
 
     if return_coder:
@@ -165,22 +168,22 @@ def main(argv=None, input=None, output=None, return_coder=False):
             io.tool_output()
             coder.run(with_message=message_from_file)
         except FileNotFoundError:
-            io.tool_error(f"Message file not found: {args.message_file}")
+            io.tool_error(prompts.ui.message_file_not_found.format(path=args.message_file))
             return 1
         except IOError as e:
-            io.tool_error(f"Error reading message file: {e}")
+            io.tool_error(prompts.ui.error_reading_message_file.format(error=e))
             return 1
         return 0
 
     # Interactive mode
-    print(f"Aider v{__version__} - Model: {main_model.name}")
-    print(f"Files available: {len(fnames)} (not loaded until requested)")
+    print(prompts.ui.startup_banner.format(version=__version__, model_name=main_model.name))
+    print(prompts.ui.files_available.format(count=len(fnames)))
     if read_only_fnames:
-        print(f"Read-only files: {len(read_only_fnames)}")
+        print(prompts.ui.read_only_files.format(count=len(read_only_fnames)))
     if mcp_servers:
-        print(f"MCP servers: {len(mcp_servers)}")
+        print(prompts.ui.mcp_servers_count.format(count=len(mcp_servers)))
     print()
-    print("Type your message, /add <file> to load a file, or /quit to exit.")
+    print(prompts.ui.interactive_help)
     print()
 
     while True:

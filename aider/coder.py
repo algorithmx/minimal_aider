@@ -34,7 +34,8 @@ try:
 except ImportError:
     HAS_MCP = False
 
-from aider import __version__, prompts
+from aider import __version__
+from aider.prompts import Prompts
 from aider.llm_client import (
     RETRY_TIMEOUT,
     AnthropicExceptions,
@@ -46,50 +47,26 @@ from aider.llm_client import (
 from aider.io import ConfirmGroup
 from aider.utils import debug_print, format_content, format_tokens, is_debug_mode, is_image_file
 from aider.backup import BackupManager
+from aider.edit_applier import EditApplier
+from aider.file_manager import FileManager, all_fences
 from aider.linter import Linter
+from aider.message_builder import MessageBuilder, ChatChunks
 from aider.tools import FILE_EDITING_TOOLS, ToolExecutor
+from aider.tool_processor import ToolProcessor
 
 from aider.dump import dump  # noqa: F401
-
-
-@dataclass
-class ChatChunks:
-    """Message chunk management."""
-
-    system: List = field(default_factory=list)
-    examples: List = field(default_factory=list)
-    done: List = field(default_factory=list)
-    repo: List = field(default_factory=list)
-    readonly_files: List = field(default_factory=list)
-    chat_files: List = field(default_factory=list)
-    cur: List = field(default_factory=list)
-    reminder: List = field(default_factory=list)
-
-    def all_messages(self):
-        return (
-            self.system
-            + self.examples
-            + self.readonly_files
-            + self.repo
-            + self.done
-            + self.chat_files
-            + self.cur
-            + self.reminder
-        )
-
-    def add_cache_control_headers(self):
-        pass
-
-    def cacheable_messages(self):
-        return self.all_messages()
 
 
 class UnknownEditFormat(ValueError):
     def __init__(self, edit_format, valid_formats):
         self.edit_format = edit_format
         self.valid_formats = valid_formats
+        p = Prompts.get()
         super().__init__(
-            f"Unknown edit format {edit_format}. Valid formats are: {', '.join(valid_formats)}"
+            p.errors.unknown_edit_format.format(
+                edit_format=edit_format, 
+                valid_formats=', '.join(valid_formats)
+            )
         )
 
 
@@ -101,28 +78,10 @@ class FinishReasonLength(Exception):
     pass
 
 
-def wrap_fence(name):
-    return f"<{name}>", f"</{name}>"
-
-
-all_fences = [
-    ("`" * 3, "`" * 3),
-    ("`" * 4, "`" * 4),
-    wrap_fence("source"),
-    wrap_fence("code"),
-    wrap_fence("pre"),
-    wrap_fence("codeblock"),
-    wrap_fence("sourcecode"),
-]
-
-
 class Coder:
     """Main Coder class implementing the agentic loop."""
 
     # Class-level defaults (these will be shadowed by instance attributes in __init__)
-    abs_fnames = None
-    abs_read_only_fnames = None
-    allowed_fnames = None  # Files allowed but not necessarily in context
     last_aider_commit_hash = None
     functions = None
     num_exhausted_context_windows = 0
@@ -130,8 +89,8 @@ class Coder:
     last_keyboard_interrupt = None
     num_reflections = 0
     max_reflections = 3
-    num_tool_calls = 0
-    max_tool_calls = 25
+    num_tool_calls_default = 0
+    max_tool_calls_default = 25
     edit_format = None
     yield_stream = False
     temperature = None
@@ -142,7 +101,6 @@ class Coder:
     ignore_mentions = None
     chat_language = None
     mcp_servers = None
-    mcp_tools = None
 
     @classmethod
     def create(
@@ -169,7 +127,8 @@ class Coder:
 
             # Note: Summarization disabled in minimal version
             if edit_format != from_coder.edit_format and done_messages and summarize_from_coder:
-                io.tool_warning("Chat summarization not available in minimal version")
+                p = Prompts.get()
+                io.tool_warning(p.errors.summarization_unavailable)
 
             update = dict(
                 fnames=list(from_coder.abs_fnames),
@@ -221,10 +180,24 @@ class Coder:
     ):
         self.io = io
         self.verbose = verbose
-        self.abs_fnames = set()  # Files currently IN context (sent to LLM)
-        self.abs_read_only_fnames = set()
-        self.allowed_fnames = set()  # Files allowed but not yet in context
         self.main_model = main_model
+
+        # Initialize FileManager collaborator
+        # Set file_manager BEFORE root so so `root` property setter delegates to file_manager.
+        self.file_manager = FileManager(os.getcwd(), self.io)
+        self.root = os.getcwd()  # delegates to file_manager.root via property
+
+        # Initialize EditApplier collaborator
+        self.edit_applier = EditApplier(self.file_manager, self.io, dry_run)
+
+        # Initialize MessageBuilder collaborator
+        self.message_builder = MessageBuilder(self.file_manager)
+
+        # Initialize ToolProcessor collaborator
+        self.tool_processor = ToolProcessor(
+            self.file_manager, self.edit_applier, self.io, self.root, dry_run
+        )
+
         self.stream = stream and main_model.streaming
 
         if cache_prompts and self.main_model.cache_control:
@@ -236,7 +209,10 @@ class Coder:
         self.message_tokens_sent = 0
         self.message_tokens_received = 0
 
-        self.dry_run = dry_run
+        self._dry_run = dry_run
+        # Keep edit_applier in sync
+        self.edit_applier.dry_run = dry_run
+
         self.num_cache_warming_pings = num_cache_warming_pings
         self.mcp_servers = mcp_servers
 
@@ -258,9 +234,6 @@ class Coder:
         self.partial_response_tool_call = []
         self.multi_response_content = ""
 
-        # Root is just current directory (no git)
-        self.root = os.getcwd()
-
         # Process allowed_fnames (files specified on CLI - allowed but not auto-added to context)
         all_allowed = (fnames or []) + (allowed_fnames or [])
         for fname in all_allowed:
@@ -271,28 +244,31 @@ class Coder:
                 if touch_file(fname):
                     self.io.file_created(fname)
                 else:
-                    self.io.tool_warning(f"Can not create {fname}, skipping.")
+                    p = Prompts.get()
+                    self.io.tool_warning(p.errors.cannot_create.format(fname=fname))
                     continue
 
             if not fname.is_file():
-                self.io.tool_warning(f"Skipping {fname} that is not a normal file.")
+                p = Prompts.get()
+                self.io.tool_warning(p.errors.skipping_not_file.format(fname=fname))
                 continue
 
             fname = str(fname.resolve())
-            self.allowed_fnames.add(fname)
-        
+            self.file_manager.allowed_fnames.add(fname)
+
         # Show files available from CLI
-        if self.allowed_fnames:
-            self.io.files_allowed(len(self.allowed_fnames))
+        if self.file_manager.allowed_fnames:
+            self.io.files_allowed(len(self.file_manager.allowed_fnames))
 
         # Add read-only files
         if read_only_fnames:
             for fname in read_only_fnames:
-                abs_fname = self.abs_root_path(fname)
+                abs_fname = self.file_manager.abs_root_path(fname)
                 if os.path.exists(abs_fname):
-                    self.abs_read_only_fnames.add(abs_fname)
+                    self.file_manager.abs_read_only_fnames.add(abs_fname)
                 else:
-                    self.io.tool_warning(f"Error: Read-only file {fname} does not exist. Skipping.")
+                    p = Prompts.get()
+                    self.io.tool_warning(p.errors.read_only_not_exist.format(fname=fname))
 
         # Initialize MCP tools
         if self.mcp_servers:
@@ -306,248 +282,157 @@ class Coder:
                 Draft7Validator.check_schema(function)
 
             if self.verbose:
-                self.io.tool_output("JSON Schema:")
+                p = Prompts.get()
+                self.io.tool_output(p.ui.json_schema_title)
                 self.io.tool_output(json.dumps(self.functions, indent=4))
 
+    @property
+    def dry_run(self):
+        return self._dry_run
+
+    @dry_run.setter
+    def dry_run(self, value):
+        self._dry_run = value
+        self.edit_applier.dry_run = value
+
+    @property
+    def num_tool_calls(self):
+        return self.tool_processor.num_tool_calls
+
+    @num_tool_calls.setter
+    def num_tool_calls(self, value):
+        self.tool_processor.num_tool_calls = value
+
+    @property
+    def max_tool_calls(self):
+        return self.tool_processor.max_tool_calls
+
+    @max_tool_calls.setter
+    def max_tool_calls(self, value):
+        self.tool_processor.max_tool_calls = value
+
+    @property
+    def mcp_tools(self):
+        return self.tool_processor.mcp_tools
+
+    @mcp_tools.setter
+    def mcp_tools(self, value):
+        self.tool_processor.mcp_tools = value
+
+    # --- Property delegations for backward compatibility during refactoring ---
+    # These delegate to FileManager so existing tests and code keep working.
+
+    @property
+    def root(self):
+        return self.file_manager.root
+
+    @root.setter
+    def root(self, value):
+        self.file_manager.root = value
+
+    @property
+    def abs_fnames(self):
+        return self.file_manager.abs_fnames
+
+    @abs_fnames.setter
+    def abs_fnames(self, value):
+        self.file_manager.abs_fnames = value
+
+    @property
+    def abs_read_only_fnames(self):
+        return self.file_manager.abs_read_only_fnames
+
+    @abs_read_only_fnames.setter
+    def abs_read_only_fnames(self, value):
+        self.file_manager.abs_read_only_fnames = value
+
+    @property
+    def allowed_fnames(self):
+        return self.file_manager.allowed_fnames
+
+    @allowed_fnames.setter
+    def allowed_fnames(self, value):
+        self.file_manager.allowed_fnames = value
+
+    @property
+    def fence(self):
+        return self.file_manager.fence
+
+    @fence.setter
+    def fence(self, value):
+        self.file_manager.fence = value
+
+    @property
+    def fences(self):
+        return self.file_manager.fences
+
+    @fences.setter
+    def fences(self, value):
+        self.file_manager.fences = value
+
+    # --- Delegating methods to FileManager ---
+
     def abs_root_path(self, path):
-        """Get absolute path. If path is already absolute, return it."""
-        p = Path(path)
-        if p.is_absolute():
-            return str(p.resolve())
-        res = Path(self.root) / path
-        return str(res.resolve())
-
-    fences = all_fences
-    fence = fences[0]
-
-    def get_abs_fnames_content(self):
-        """Get content of tracked files."""
-        for fname in list(self.abs_fnames):
-            content = self.io.read_text(fname)
-
-            if content is None:
-                relative_fname = self.get_rel_fname(fname)
-                self.io.file_dropped(relative_fname)
-                self.abs_fnames.remove(fname)
-            else:
-                yield fname, content
-
-    def choose_fence(self):
-        """Choose appropriate fence for code blocks."""
-        all_content = ""
-        for _fname, content in self.get_abs_fnames_content():
-            all_content += content + "\n"
-        for _fname in self.abs_read_only_fnames:
-            content = self.io.read_text(_fname)
-            if content is not None:
-                all_content += content + "\n"
-
-        lines = all_content.splitlines()
-        chosen_fence = None
-        for fence_open, fence_close in self.fences:
-            if any(line.startswith(fence_open) or line.startswith(fence_close) for line in lines):
-                continue
-            chosen_fence = (fence_open, fence_close)
-            break
-
-        if chosen_fence:
-            self.fence = chosen_fence
-        else:
-            self.fence = self.fences[0]
-            self.io.tool_warning(
-                f"Unable to find a fencing strategy! Falling back to: {self.fence[0]}...{self.fence[1]}"
-            )
+        return self.file_manager.abs_root_path(path)
 
     def get_rel_fname(self, fname):
-        """Get relative filename from absolute path."""
-        return os.path.relpath(fname, self.root)
+        return self.file_manager.get_rel_fname(fname)
+
+    def get_abs_fnames_content(self):
+        return self.file_manager.get_abs_fnames_content()
+
+    def choose_fence(self):
+        return self.file_manager.choose_fence()
 
     def get_files_content(self, fnames=None):
-        """Get formatted content of files."""
-        if not fnames:
-            fnames = self.abs_fnames
-
-        prompt = ""
-        for fname, content in self.get_abs_fnames_content():
-            if not is_image_file(fname):
-                relative_fname = self.get_rel_fname(fname)
-                prompt += f"\n{relative_fname}\n{self.fence[0]}\n{content}{self.fence[1]}\n"
-
-        return prompt
+        return self.file_manager.get_files_content(fnames)
 
     def get_read_only_files_content(self):
-        """Get content of read-only files."""
-        prompt = ""
-        for fname in self.abs_read_only_fnames:
-            content = self.io.read_text(fname)
-            if content is not None and not is_image_file(fname):
-                relative_fname = self.get_rel_fname(fname)
-                prompt += f"\n{relative_fname}\n{self.fence[0]}\n{content}{self.fence[1]}\n"
-        return prompt
+        return self.file_manager.get_read_only_files_content()
 
     def get_images_message(self, fnames):
-        """Create message with image files."""
-        supports_images = self.main_model.info.get("supports_vision")
-        supports_pdfs = self.main_model.info.get("supports_pdf_input")
-        supports_pdfs = supports_pdfs or "claude-3-5-sonnet-20241022" in self.main_model.name
+        return self.file_manager.get_images_message(fnames, self.main_model)
 
-        if not (supports_images or supports_pdfs):
-            return None
+    def get_inchat_relative_files(self):
+        return self.file_manager.get_inchat_relative_files()
 
-        image_messages = []
-        for fname in fnames:
-            if not is_image_file(fname):
-                continue
+    def get_addable_relative_files(self):
+        return self.file_manager.get_addable_relative_files()
 
-            mime_type, _ = mimetypes.guess_type(fname)
-            if not mime_type:
-                continue
+    def get_all_relative_files(self):
+        return self.file_manager.get_all_relative_files()
 
-            with open(fname, "rb") as image_file:
-                encoded_string = base64.b64encode(image_file.read()).decode("utf-8")
-            image_url = f"data:{mime_type};base64,{encoded_string}"
-            rel_fname = self.get_rel_fname(fname)
+    def get_all_abs_files(self):
+        return self.file_manager.get_all_abs_files()
 
-            if mime_type.startswith("image/") and supports_images:
-                image_messages += [
-                    {"type": "text", "text": f"Image file: {rel_fname}"},
-                    {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}},
-                ]
-            elif mime_type == "application/pdf" and supports_pdfs:
-                image_messages += [
-                    {"type": "text", "text": f"PDF file: {rel_fname}"},
-                    {"type": "image_url", "image_url": image_url},
-                ]
+    @property
+    def backup_manager(self):
+        return self.edit_applier.backup_manager
 
-        if not image_messages:
-            return None
-
-        return {"role": "user", "content": image_messages}
+    @backup_manager.setter
+    def backup_manager(self, value):
+        self.edit_applier.backup_manager = value
 
     def get_readonly_files_messages(self):
         """Get messages for read-only files."""
-        readonly_messages = []
-
-        read_only_content = self.get_read_only_files_content()
-        if read_only_content:
-            readonly_messages += [
-                dict(role="user", content=f"Read-only files:\n{read_only_content}"),
-                dict(role="assistant", content="Ok, I will use these files as references."),
-            ]
-
-        images_message = self.get_images_message(self.abs_read_only_fnames)
-        if images_message is not None:
-            readonly_messages += [
-                images_message,
-                dict(role="assistant", content="Ok, I will use these images as references."),
-            ]
-
-        return readonly_messages
+        return self.message_builder.get_readonly_files_messages(self.main_model)
 
     def get_chat_files_messages(self):
         """Get messages for chat files - shows available files and active context."""
-        chat_files_messages = []
-        
-        # Build message showing available vs active files
-        parts = []
-        
-        # List allowed files (available but not necessarily in context)
-        if self.allowed_fnames:
-            allowed_list = sorted([self.get_rel_fname(f) for f in self.allowed_fnames])
-            parts.append("You have access to these files (use the read_file tool to read their content):")
-            for fname in allowed_list:
-                parts.append(f"  - {fname}")
-        
-        # Show files currently in context (already read)
-        if self.abs_fnames:
-            active_list = sorted([self.get_rel_fname(f) for f in self.abs_fnames])
-            parts.append("\nThese files are already in our conversation context:")
-            for fname in active_list:
-                parts.append(f"  - {fname}")
-            parts.append("\nI've shared the content of these files above.")
-        else:
-            parts.append("\nNo files are currently in our conversation context.")
-            parts.append("Use the read_file tool to read files you need, or ask me to add them.")
-        
-        if parts:
-            files_content = "\n".join(parts)
-            chat_files_messages += [
-                dict(role="user", content=files_content),
-                dict(role="assistant", content="Ok, I understand which files are available. I'll use the read_file tool to access file contents when needed."),
-            ]
-
-        # Only send image content for files in active context
-        images_message = self.get_images_message(self.abs_fnames)
-        if images_message is not None:
-            chat_files_messages += [
-                images_message,
-                dict(role="assistant", content="Ok."),
-            ]
-
-        return chat_files_messages
+        return self.message_builder.get_chat_files_messages(self.main_model)
 
     def format_chat_chunks(self):
         """Format messages into chunks."""
-        self.choose_fence()
-
-        # Use tool-based editing system prompt when tools are available
-        main_sys = f"""You are an expert software engineer.
-You are pair programming with a user.
-
-You have access to tools for file operations. Use them to access and edit files.
-
-AVAILABLE TOOLS:
-
-1. read_file - Read the content of a file
-   - Use this to access files that haven't been loaded yet
-   - You can make multiple read_file calls in one response
-   - Continue using read_file until you have all the context you need
-
-2. edit_file - Apply SEARCH/REPLACE edits to existing files
-   - SEARCH must EXACTLY match (whitespace, comments, indentation)
-   - Include 3-5 lines of context in SEARCH to uniquely identify the location
-   - Break large changes into multiple small edits
-   - Use empty search string "" to append to a file
-
-3. create_file - Create a new file with content
-4. delete_file - Delete a file
-5. rename_file - Rename or move a file
-
-WORKFLOW:
-- Use read_file to load files you need to work with
-- You can read multiple files in parallel (make all read_file calls together)
-- After receiving file contents, you may read more files if needed
-- Then use edit_file/create_file/delete_file/rename_file to make changes
-
-Be concise and helpful."""
-
-        if self.main_model.system_prompt_prefix:
-            main_sys = self.main_model.system_prompt_prefix + "\n" + main_sys
-
-        example_messages = []
-
-        chunks = ChatChunks()
-
-        if self.main_model.use_system_prompt:
-            chunks.system = [dict(role="system", content=main_sys)]
-        else:
-            chunks.system = [dict(role="user", content=main_sys), dict(role="assistant", content="Ok.")]
-
-        chunks.examples = example_messages
-        chunks.done = self.done_messages
-        chunks.readonly_files = self.get_readonly_files_messages()
-        chunks.chat_files = self.get_chat_files_messages()
-        chunks.cur = list(self.cur_messages)
-        chunks.reminder = []
-
-        return chunks
+        return self.message_builder.format_chat_chunks(
+            self.main_model, self.done_messages, self.cur_messages
+        )
 
     def format_messages(self):
         """Format all messages for the LLM."""
-        chunks = self.format_chat_chunks()
-        if self.add_cache_headers:
-            chunks.add_cache_control_headers()
-        return chunks
+        return self.message_builder.format_messages(
+            self.main_model, self.done_messages, self.cur_messages,
+            add_cache_headers=self.add_cache_headers,
+        )
 
     def check_tokens(self, messages):
         """Check if messages fit within token limits."""
@@ -555,16 +440,20 @@ Be concise and helpful."""
         max_input_tokens = self.main_model.info.get("max_input_tokens") or 0
 
         if max_input_tokens and input_tokens >= max_input_tokens:
+            p = Prompts.get()
             self.io.tool_error(
-                f"Your estimated chat context of {input_tokens:,} tokens exceeds the "
-                f"{max_input_tokens:,} token limit for {self.main_model.name}!"
+                p.ui.token_limit_exceeded.format(
+                    input_tokens=input_tokens,
+                    max_input_tokens=max_input_tokens,
+                    model_name=self.main_model.name
+                )
             )
-            self.io.tool_output("To reduce the chat context:")
-            self.io.tool_output("- Use /drop to remove unneeded files from the chat")
-            self.io.tool_output("- Use /clear to clear the chat history")
-            self.io.tool_output("- Break your code into smaller files")
+            self.io.tool_output(p.ui.to_reduce_chat)
+            self.io.tool_output(p.ui.reduce_drop)
+            self.io.tool_output(p.ui.reduce_clear)
+            self.io.tool_output(p.ui.reduce_smaller)
 
-            if not self.io.confirm_ask("Try to proceed anyway?"):
+            if not self.io.confirm_ask(Prompts.get().messages.try_proceed):
                 return False
         return True
 
@@ -623,7 +512,8 @@ Be concise and helpful."""
                         self.io.tool_error(str(err))
                         if ex_info.description:
                             self.io.tool_warning(ex_info.description)
-                        self.io.tool_output(f"Retrying in {retry_delay:.1f} seconds...")
+                        p = Prompts.get()
+                        self.io.tool_output(p.ui.retrying_in.format(delay=retry_delay))
                         time.sleep(retry_delay)
                         continue
 
@@ -642,6 +532,7 @@ Be concise and helpful."""
                         if messages[-1]["role"] == "assistant":
                             messages[-1]["content"] = self.multi_response_content
                         else:
+                            p = Prompts.get()
                             messages.append(
                                 dict(role="assistant", content=self.multi_response_content, prefix=True)
                             )
@@ -664,12 +555,13 @@ Be concise and helpful."""
                 return
 
             if interrupted:
+                p = Prompts.get()
                 if self.cur_messages and self.cur_messages[-1]["role"] == "user":
-                    self.cur_messages[-1]["content"] += "\n^C KeyboardInterrupt"
+                    self.cur_messages[-1]["content"] += "\n" + p.messages.keyboard_interrupt
                 else:
-                    self.cur_messages += [dict(role="user", content="^C KeyboardInterrupt")]
+                    self.cur_messages += [dict(role="user", content=p.messages.keyboard_interrupt)]
                 self.cur_messages += [
-                    dict(role="assistant", content="I see that you interrupted my previous reply.")
+                    dict(role="assistant", content=p.messages.interrupted_reply)
                 ]
                 return
 
@@ -681,7 +573,8 @@ Be concise and helpful."""
             # Check tool call limit before processing
             # Note: process_tool_calls increments num_tool_calls internally
             if self.num_tool_calls >= self.max_tool_calls:
-                self.io.tool_warning(f"Reached maximum of {self.max_tool_calls} tool calls")
+                p = Prompts.get()
+                self.io.tool_warning(p.errors.max_tool_calls.format(max=self.max_tool_calls))
                 self.num_tool_calls = 0
 
                 break  # Exit the tool call loop
@@ -707,7 +600,7 @@ Be concise and helpful."""
     
                     self.cur_messages.append({
                         "role": "user",
-                        "content": "Go ahead and use the read_file tool to read the files you need. You can make multiple read_file calls at once."
+                        "content": Prompts.get().messages.go_ahead_read
                     })
                     continue
                 
@@ -721,513 +614,56 @@ Be concise and helpful."""
 
         if edited:
             self.aider_edited_files.update(edited)
-            self.move_back_cur_messages("I updated the files.")
+            self.move_back_cur_messages(Prompts.get().messages.updated_files)
         else:
             # No edits applied - check if response contained attempted edits
             if "<<<<<<< SEARCH" in self.partial_response_content:
-                self.io.tool_warning("SEARCH/REPLACE blocks found but none could be applied.")
-                self.io.tool_warning("Please check that the SEARCH text exactly matches the file.")
+                p = Prompts.get()
+                self.io.tool_warning(p.errors.search_replace_not_applied)
+                self.io.tool_warning(p.errors.search_replace_no_match)
 
     def process_tool_calls(self, tool_call_response):
-        """Process tool calls from both file editing tools and MCP servers."""
-        if tool_call_response is None:
-
-            return False
-
-        tool_calls = tool_call_response.choices[0].message.tool_calls
-        
-        # Separate file editing tools, read_file tools, and MCP tools
-        file_editing_calls = []
-        read_file_calls = []
-        mcp_calls = []
-        
-        file_tool_names = {'edit_file', 'create_file', 'delete_file', 'rename_file'}
-        
-        for tc in tool_calls:
-            if tc.function and tc.function.name == 'read_file':
-                read_file_calls.append(tc)
-            elif tc.function and tc.function.name in file_tool_names:
-                file_editing_calls.append(tc)
-            else:
-                mcp_calls.append(tc)
-        
-        # Process read_file tools (add files to context)
-        if read_file_calls and self.num_tool_calls < self.max_tool_calls:
-            tool_results = self._process_read_file_calls(read_file_calls)
-            
-            # Add assistant message with tool calls
-            assistant_msg = tool_call_response.choices[0].message.to_dict()
-            self.cur_messages.append(assistant_msg)
-
-            
-            # Add tool results
-            for result in tool_results:
-                self.cur_messages.append(result)
-            
-            self.num_tool_calls += 1
-            
-            # If there are also file editing or MCP calls, continue processing
-            if file_editing_calls or mcp_calls:
-                remaining_calls = file_editing_calls + mcp_calls
-                remaining_response = type('obj', (object,), {
-                    'choices': [type('obj', (object,), {
-                        'message': type('obj', (object,), {
-                            'tool_calls': remaining_calls,
-                            'to_dict': lambda: assistant_msg
-                        })()
-                    })()]
-                })()
-                return self.process_tool_calls(remaining_response)
-            
-            return True
-        
-        # Process file editing tools
-        if file_editing_calls and self.num_tool_calls < self.max_tool_calls:
-            edited, tool_results = self.apply_tool_calls(file_editing_calls)
-            
-            # Add assistant message with tool calls
-            assistant_msg = tool_call_response.choices[0].message.to_dict()
-            self.cur_messages.append(assistant_msg)
-            
-            # Add tool results
-            for result in tool_results:
-                self.cur_messages.append(result)
-            
-            if edited:
-                self.aider_edited_files.update(edited)
-            
-            self.num_tool_calls += 1
-            
-            # If there are also MCP calls, continue processing
-            if mcp_calls:
-                return self._process_mcp_tool_calls(mcp_calls, tool_call_response)
-            
-            return True
-        
-        # Process MCP tools
-        if mcp_calls:
-            return self._process_mcp_tool_calls(mcp_calls, tool_call_response)
-        
-        return False
-    
-    def _process_read_file_calls(self, read_file_calls):
-        """Process read_file tool calls - add files to context."""
-        import json
-        tool_results = []
-        
-        for tool_call in read_file_calls:
-            args = json.loads(tool_call.function.arguments) if tool_call.function.arguments else {}
-            path = args.get("path", "")
-            abs_path = self.abs_root_path(path)
-            rel_path = self.get_rel_fname(abs_path)
-            
-            # Security check: file must be in allowed_fnames
-            if abs_path not in self.allowed_fnames and abs_path not in self.abs_fnames:
-                result = f"Error: Access denied - '{path}' is not in the allowed file list. " \
-                        f"Ask the user to make this file available if you need to read it."
-            elif not Path(abs_path).exists():
-                result = f"Error: File '{path}' does not exist"
-            elif not Path(abs_path).is_file():
-                result = f"Error: '{path}' is not a file"
-            else:
-                # Read file content
-                content = self.io.read_text(abs_path)
-                if content is None:
-                    result = f"Error: Could not read '{path}'"
-                else:
-                    # Add file to active context
-                    is_new = abs_path not in self.abs_fnames
-                    self.abs_fnames.add(abs_path)
-                    result = f"File content of '{path}':\n\n{content}"
-                    # Show output
-                    if is_new:
-                        self.io.file_reading(rel_path)
-            
-            tool_results.append({
-                "role": "user",
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": tool_call.id,
-                        "content": result
-                    }
-                ]
-            })
-        
-        return tool_results
-    
-    def _process_mcp_tool_calls(self, mcp_calls, tool_call_response):
-        """Process MCP server tool calls."""
-        server_tool_calls = self._gather_server_tool_calls(mcp_calls)
-        
-        if server_tool_calls and self.num_tool_calls < self.max_tool_calls:
-            self._print_tool_call_info(server_tool_calls)
-            
-            if self.io.confirm_ask("Run MCP tools?"):
-                tool_responses = self._execute_tool_calls(server_tool_calls)
-                
-                # Only add the message if not already added
-                if not any(m.get('role') == 'assistant' and m.get('tool_calls') for m in self.cur_messages[-2:]):
-                    self.cur_messages.append(tool_call_response.choices[0].message.to_dict())
-                
-                for tool_response in tool_responses:
-                    self.cur_messages.append(tool_response)
-                
-                self.num_tool_calls += 1
-                return True
-        elif self.num_tool_calls >= self.max_tool_calls:
-            self.io.tool_warning(f"Only {self.max_tool_calls} tool calls allowed, stopping.")
-            return False
-        
-        return False
-
-    def _print_tool_call_info(self, server_tool_calls):
-        """Print information about MCP tool calls."""
-        self.io.tool_output("Preparing to run MCP tools", bold=True)
-
-        for server, tool_calls in server_tool_calls.items():
-            for tool_call in tool_calls:
-                self.io.tool_output(f"Tool Call: {tool_call.function.name}")
-                self.io.tool_output(f"Arguments: {tool_call.function.arguments}")
-                self.io.tool_output(f"MCP Server: {server.name}")
-                self.io.tool_output("")
-
-    def _gather_server_tool_calls(self, tool_calls):
-        """Collect tool calls grouped by server."""
-        if not self.mcp_tools or len(self.mcp_tools) == 0:
-            return None
-
-        server_tool_calls = {}
-        for tool_call in tool_calls:
-            for server_name, server_tools in self.mcp_tools:
-                for tool in server_tools:
-                    if tool.get("function", {}).get("name") == tool_call.function.name:
-                        for server in self.mcp_servers:
-                            if server.name == server_name:
-                                if server not in server_tool_calls:
-                                    server_tool_calls[server] = []
-                                server_tool_calls[server].append(tool_call)
-                                break
-
-        return server_tool_calls
-
-    def _execute_tool_calls(self, tool_calls):
-        """Execute tool calls via MCP servers."""
-        tool_responses = []
-
-        if not HAS_MCP:
-            self.io.tool_warning("MCP not available")
-            return tool_responses
-
-        from mcp import ClientSession
-
-        async def _exec_server_tools(server, tool_calls_list):
-            tool_responses = []
-            try:
-                session = await server.connect()
-                for tool_call in tool_calls_list:
-                    try:
-                        # Use MCP's experimental tool calling
-                        from mcp.client.experimental import call_openai_tool
-
-                        call_result = await call_openai_tool(
-                            session=session,
-                            openai_tool=tool_call,
-                        )
-                        result_text = str(call_result.content[0].text)
-                        tool_responses.append(
-                            {"role": "tool", "tool_call_id": tool_call.id, "content": result_text}
-                        )
-                    except Exception as e:
-                        tool_error = f"Error executing tool call {tool_call.function.name}: \n{e}"
-                        self.io.tool_warning(f"Executing {tool_call.function.name} failed: {e}")
-                        tool_responses.append(
-                            {"role": "tool", "tool_call_id": tool_call.id, "content": tool_error}
-                        )
-            except Exception as e:
-                connection_error = f"Could not connect to server {server.name}\n{e}"
-                self.io.tool_warning(connection_error)
-                for tool_call in tool_calls_list:
-                    tool_responses.append(
-                        {"role": "tool", "tool_call_id": tool_call.id, "content": connection_error}
-                    )
-            finally:
-                await server.disconnect()
-
-            return tool_responses
-
-        async def _execute_all_tool_calls():
-            tasks = []
-            for server, tool_calls_list in tool_calls.items():
-                tasks.append(_exec_server_tools(server, tool_calls_list))
-            results = await asyncio.gather(*tasks)
-            return results
-
-        if tool_calls:
-            all_results = asyncio.run(_execute_all_tool_calls())
-            for server_results in all_results:
-                tool_responses.extend(server_results)
-
-        return tool_responses
+        """Process tool calls via ToolProcessor."""
+        return self.tool_processor.process_tool_calls(
+            tool_call_response, self.cur_messages, self.aider_edited_files
+        )
 
     def initialize_mcp_tools(self):
-        """Initialize tools from MCP servers."""
-        if not HAS_MCP:
-            self.io.tool_warning("MCP not available")
-            return
-
-        tools = []
-
-        async def get_server_tools(server):
-            try:
-                session = await server.connect()
-                from mcp.client.experimental import load_mcp_tools
-
-                server_tools = await load_mcp_tools(session=session, format="openai")
-                return (server.name, server_tools)
-            except Exception as e:
-                self.io.tool_warning(f"Error initializing MCP server {server.name}:\n{e}")
-                return None
-            finally:
-                await server.disconnect()
-
-        async def get_all_server_tools():
-            tasks = [get_server_tools(server) for server in self.mcp_servers]
-            results = await asyncio.gather(*tasks)
-            return [result for result in results if result is not None]
-
-        if self.mcp_servers:
-            tools = asyncio.run(get_all_server_tools())
-
-        if len(tools) > 0:
-            self.io.tool_output("MCP servers configured:")
-            for server_name, server_tools in tools:
-                self.io.tool_output(f"  - {server_name}")
-
-                if self.verbose:
-                    for tool in server_tools:
-                        tool_name = tool.get("function", {}).get("name", "unknown")
-                        tool_desc = tool.get("function", {}).get("description", "").split("\n")[0]
-                        self.io.tool_output(f"    - {tool_name}: {tool_desc}")
-
-        self.mcp_tools = tools
+        """Initialize MCP tools via ToolProcessor."""
+        self.tool_processor.initialize_mcp_tools(self.mcp_servers)
+        # Sync mcp_tools back for backward compatibility
+        self.mcp_tools = self.tool_processor.mcp_tools
 
     def get_tool_list(self):
-        """Get flattened list of all tools including MCP and file editing tools."""
-        tool_list = []
-        
-        # Add file editing tools
-        tool_list.extend(FILE_EDITING_TOOLS)
-        
-        # Add MCP tools
-        if self.mcp_tools:
-            for _, server_tools in self.mcp_tools:
-                tool_list.extend(server_tools)
-        
-        return tool_list
-    
+        """Get tool list via ToolProcessor."""
+        return self.tool_processor.get_tool_list()
+
     def apply_tool_calls(self, tool_calls):
-        """
-        Apply file editing tool calls from LLM response.
-        
-        Args:
-            tool_calls: List of tool call objects from Claude
-            
-        Returns:
-            Tuple of (edited_files, tool_results)
-        """
-        if not tool_calls:
-            return set(), []
-        
-        # Initialize backup manager if needed
-        if not hasattr(self, 'backup_manager'):
-            self.backup_manager = BackupManager()
-        
-        # Create tool executor
-        executor = ToolExecutor(self.io, self.backup_manager, self.root)
-        
-        # Execute tools
-        tool_results = executor.execute_tool_calls(tool_calls)
-        
-        # Collect edited files and show output
-        edited = set()
-        for tool_call in tool_calls:
-            tool_name = tool_call.function.name
-            if tool_name in ('edit_file', 'create_file', 'delete_file', 'rename_file'):
-                import json
-                tool_input = json.loads(tool_call.function.arguments) if tool_call.function.arguments else {}
-                path = tool_input.get('path') or tool_input.get('old_path')
-                if path:
-                    abs_path = self.abs_root_path(path)
-                    rel_path = self.get_rel_fname(abs_path)
-                    edited.add(abs_path)
-                    
-                    # Show output for file operations
-                    if tool_name == 'create_file':
-                        self.io.file_created(rel_path)
-                        self.abs_fnames.add(abs_path)
-                    elif tool_name == 'edit_file':
-                        self.io.file_edited(rel_path)
-                    elif tool_name == 'delete_file':
-                        self.io.file_deleted(rel_path)
-                    elif tool_name == 'rename_file':
-                        new_path = tool_input.get('new_path')
-                        if new_path:
-                            self.io.tool_output(f"[renamed] {rel_path} -> {new_path}")
-        
-        # Lint edited files
-        if edited and not self.dry_run:
-            self._lint_edited_files(edited)
-        
-        return edited, tool_results
+        """Apply file editing tool calls via ToolProcessor."""
+        return self.tool_processor.apply_tool_calls(tool_calls)
 
     def apply_updates(self):
         """
         Apply file updates from LLM response using SEARCH/REPLACE blocks.
-        
+        Delegates to EditApplier collaborator.
+
         Returns:
             Set of edited file paths
         """
-        from aider.editblock import (
-            find_original_update_blocks,
-            do_replace,
-            find_similar_lines,
+        edited = self.edit_applier.apply_updates(
+            self.partial_response_content, self.fence
         )
-        
-        edited = set()
-        content = self.partial_response_content
-        
-        if not content:
-            return edited
-        
-        # Get list of valid filenames for fuzzy matching
-        valid_fnames = self.get_inchat_relative_files()
-        
-        # Parse edits from response
-        try:
-            edits = list(find_original_update_blocks(content, self.fence, valid_fnames))
-        except ValueError as e:
-            self.io.tool_error(f"Failed to parse edits: {e}")
-            return edited
-        
-        if not edits:
-            return edited
-        
-        # Initialize backup manager and linter if not already done
-        if not hasattr(self, 'backup_manager'):
-            self.backup_manager = BackupManager()
-        if not hasattr(self, 'linter'):
-            self.linter = Linter(self.io)
-        
-        # Collect all files that will be modified
-        files_to_backup = set()
-        for edit in edits:
-            path, _, _ = edit
-            abs_path = self.abs_root_path(path)
-            # Only edit files in the chat
-            if abs_path in self.abs_fnames or abs_path in self.abs_read_only_fnames:
-                files_to_backup.add(abs_path)
-        
-        # Backup files before editing
-        self.backup_manager.backup_files(files_to_backup)
-        
-        # Apply edits
-        failed = []
-        passed = []
-        
-        for edit in edits:
-            path, original, updated = edit
-            abs_path = self.abs_root_path(path)
-            
-            # Check if this is a new file creation (empty SEARCH section)
-            is_new_file = not Path(abs_path).exists() and not original.strip()
-            
-            # Check if file is in the chat (or is a new file creation)
-            if not is_new_file and abs_path not in self.abs_fnames and abs_path not in self.abs_read_only_fnames:
-                self.io.tool_warning(f"Skipping edit to {path} - file not in chat")
-                failed.append(edit)
-                continue
-            
-            # Backup file (for new files, backup records that it didn't exist)
-            self.backup_manager.backup_file(abs_path)
-            
-            # Read current content
-            if Path(abs_path).exists():
-                file_content = self.io.read_text(abs_path)
-            else:
-                file_content = ""
-            
-            # Apply the edit
-            new_content = do_replace(abs_path, file_content, original, updated, self.fence)
-            
-            if new_content is not None:
-                if not self.dry_run:
-                    self.io.write_text(abs_path, new_content)
-                edited.add(abs_path)
-                passed.append(edit)
-                
-                if is_new_file:
-                    self.io.file_created(path)
-                    # Add new file to chat
-                    self.abs_fnames.add(abs_path)
-                else:
-                    self.io.file_edited(path)
-            else:
-                failed.append(edit)
-        
-        # Report failures
-        if failed:
-            self._report_failed_edits(failed, passed)
-        
-        # Lint edited files
-        if edited and not self.dry_run:
-            self._lint_edited_files(edited)
-        
-        # Track files edited in this operation for potential undo
+        # Sync last_edited_files for Coder-level tracking
         self.last_edited_files = edited
-        
         return edited
     
     def _report_failed_edits(self, failed, passed):
-        """Report failed edits with helpful suggestions."""
-        from aider.editblock import find_similar_lines
-        
-        blocks = "block" if len(failed) == 1 else "blocks"
-        res = f"\n# {len(failed)} SEARCH/REPLACE {blocks} failed to match!\n"
-        
-        for edit in failed:
-            path, original, updated = edit
-            abs_path = self.abs_root_path(path)
-            
-            res += f"\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in {path}\n"
-            res += f"{self.fence[0]}\n<<<<<<< SEARCH\n{original}=======\n{updated}>>>>>>> REPLACE\n{self.fence[1]}\n"
-            
-            # Try to find similar lines
-            if Path(abs_path).exists():
-                content = self.io.read_text(abs_path)
-                if content:
-                    similar = find_similar_lines(original, content)
-                    if similar:
-                        res += f"\nDid you mean to match some of these actual lines from {path}?\n\n"
-                        res += f"{self.fence[0]}\n{similar}\n{self.fence[1]}\n\n"
-            
-            if updated.strip() and Path(abs_path).exists():
-                content = self.io.read_text(abs_path)
-                if content and updated.strip() in content:
-                    res += f"Are you sure you need this SEARCH/REPLACE block?\n"
-                    res += f"The REPLACE lines are already in {path}!\n\n"
-        
-        res += (
-            "The SEARCH section must exactly match an existing block of lines including all white"
-            " space, comments, indentation, docstrings, etc\n"
-        )
-        
-        if passed:
-            pblocks = "block" if len(passed) == 1 else "blocks"
-            res += f"\n# The other {len(passed)} SEARCH/REPLACE {pblocks} were applied successfully.\n"
-            res += "Don't re-send them. Just reply with fixed versions of the blocks above.\n"
-        
-        self.io.tool_error(res)
+        """Report failed edits - delegates to EditApplier."""
+        self.edit_applier._report_failed_edits(failed, passed, self.fence)
+
+    def _lint_edited_files(self, edited):
+        """Lint edited files - delegates to EditApplier."""
+        self.edit_applier._lint_edited_files(edited)
     
     def _lint_edited_files(self, edited):
         """Lint edited files and report errors."""
@@ -1254,15 +690,16 @@ Be concise and helpful."""
 
         total_tokens = input_tokens + output_tokens
 
-        res = ["", f"Model {self.main_model.name} has hit a token limit!", ""]
-        res.append(f"Input tokens: ~{input_tokens:,} of {max_input_tokens:,}")
-        res.append(f"Output tokens: ~{output_tokens:,} of {max_output_tokens:,}")
-        res.append(f"Total tokens: ~{total_tokens:,} of {max_input_tokens:,}")
+        p = Prompts.get()
+        res = ["", p.errors.token_limit_title.format(model_name=self.main_model.name), ""]
+        res.append(p.errors.input_tokens.format(input_tokens=input_tokens, max_input_tokens=max_input_tokens))
+        res.append(p.errors.output_tokens.format(output_tokens=output_tokens, max_output_tokens=max_output_tokens))
+        res.append(p.errors.total_tokens.format(total_tokens=total_tokens, max_input_tokens=max_input_tokens))
         res.append("")
-        res.append("To reduce tokens:")
-        res.append("- Use /drop to remove unneeded files from the chat session")
-        res.append("- Use /clear to clear the chat history")
-        res.append("- Break your code into smaller source files")
+        res.append(p.errors.reduce_tokens_title)
+        res.append(p.errors.reduce_tokens_drop)
+        res.append(p.errors.reduce_tokens_clear)
+        res.append(p.errors.reduce_tokens_split)
 
         self.io.tool_error("\n".join(res))
 
@@ -1282,9 +719,10 @@ Be concise and helpful."""
         self.done_messages += self.cur_messages
 
         if message:
+            p = Prompts.get()
             self.done_messages += [
                 dict(role="user", content=message),
-                dict(role="assistant", content="Ok."),
+                dict(role="assistant", content=p.files.ok_reply),
             ]
         self.cur_messages = []
 
@@ -1449,17 +887,17 @@ Be concise and helpful."""
         arg = parts[1] if len(parts) > 1 else ""
         
         if command in ('/quit', '/exit', '/bye'):
-            raise EOFError("User quit")
+            raise EOFError(Prompts.get().messages.keyboard_interrupt)
         
         elif command == '/add':
             if not arg:
-                self.io.tool_warning("Usage: /add <filepath>")
+                self.io.tool_warning(Prompts.get().errors.cmd_usage_add)
                 return None
             return self._cmd_add(arg)
         
         elif command == '/drop':
             if not arg:
-                self.io.tool_warning("Usage: /drop <filepath>")
+                self.io.tool_warning(Prompts.get().errors.cmd_usage_drop)
                 return None
             return self._cmd_drop(arg)
         
@@ -1470,8 +908,9 @@ Be concise and helpful."""
             return self._cmd_help()
         
         else:
-            self.io.tool_warning(f"Unknown command: {command}")
-            self.io.tool_output("Type /help for available commands")
+            p = Prompts.get()
+            self.io.tool_warning(p.errors.unknown_command.format(command=command))
+            self.io.tool_output(p.errors.type_help)
             return None
     
     def _cmd_add(self, filepath):
@@ -1484,11 +923,12 @@ Be concise and helpful."""
         
         if abs_path not in self.allowed_fnames:
             # Check if file exists and is readable
+            p = Prompts.get()
             if not Path(abs_path).exists():
-                self.io.tool_warning(f"File '{filepath}' does not exist.")
+                self.io.tool_warning(p.errors.file_not_exist.format(path=filepath))
                 return None
             if not Path(abs_path).is_file():
-                self.io.tool_warning(f"'{filepath}' is not a file.")
+                self.io.tool_warning(p.errors.not_a_file.format(path=filepath))
                 return None
             # Add to allowed files
             self.allowed_fnames.add(abs_path)
@@ -1499,14 +939,16 @@ Be concise and helpful."""
         # Read file content
         content = self.io.read_text(abs_path)
         if content is None:
-            self.io.tool_warning(f"Could not read '{filepath}'")
+            p = Prompts.get()
+            self.io.tool_warning(p.errors.cannot_read.format(path=filepath))
             return None
         
         rel_path = self.get_rel_fname(abs_path)
         self.io.file_added(rel_path)
         
         # Return a message that will add the file content to the conversation
-        return f"I've added '{rel_path}' to our conversation. Here's the file content:\n\n```{rel_path}\n{content}\n```"
+        p = Prompts.get()
+        return p.messages.cmd_add_result.format(path=rel_path, content=content)
     
     def _cmd_drop(self, filepath):
         """Remove a file from the active context."""
@@ -1520,15 +962,17 @@ Be concise and helpful."""
         rel_path = self.get_rel_fname(abs_path)
         self.io.file_dropped(rel_path)
         
-        return f"I've removed '{rel_path}' from our conversation context. The file is still allowed but no longer active."
+        p = Prompts.get()
+        return p.messages.cmd_drop_result.format(path=rel_path)
     
     def _cmd_files(self):
         """List all allowed and active files."""
-        lines = ["\nFile Status:"]
-        lines.append("=" * 50)
+        p = Prompts.get()
+        lines = [p.ui.file_status_title]
+        lines.append(p.ui.file_status_separator)
         
         if self.allowed_fnames:
-            lines.append("\nAllowed files (can be accessed via read_file or /add):")
+            lines.append(p.ui.allowed_files)
             for f in sorted(self.allowed_fnames):
                 rel = self.get_rel_fname(f)
                 status = "[active]" if f in self.abs_fnames else ""
@@ -1537,11 +981,11 @@ Be concise and helpful."""
             lines.append("\nNo allowed files.")
         
         if self.abs_fnames:
-            lines.append("\nActive in context (content visible to LLM):")
+            lines.append(p.ui.active_in_context)
             for f in sorted(self.abs_fnames):
                 lines.append(f"  - {self.get_rel_fname(f)}")
         else:
-            lines.append("\nNo files currently active in context.")
+            lines.append(p.ui.no_active_files)
         
         lines.append("")
         self.io.tool_output("\n".join(lines))
@@ -1549,18 +993,7 @@ Be concise and helpful."""
     
     def _cmd_help(self):
         """Show help message."""
-        help_text = """
-Available commands:
-  /add <file>     - Add a file to the conversation context
-  /drop <file>    - Remove a file from the conversation context  
-  /files, /ls     - List allowed and active files
-  /help           - Show this help message
-  /quit, /exit    - Exit the program
-  /bye            - Gracefully exit the dialog
-
-The LLM can also use the read_file tool to access files dynamically.
-"""
-        self.io.tool_output(help_text)
+        self.io.tool_output(Prompts.get().help.text)
         return None
 
     def keyboard_interrupt(self):
@@ -1569,10 +1002,10 @@ The LLM can also use the read_file tool to access files dynamically.
         thresh = 2
 
         if self.last_keyboard_interrupt and now - self.last_keyboard_interrupt < thresh:
-            self.io.tool_warning("\n\n^C KeyboardInterrupt")
+            self.io.tool_warning(Prompts.get().ui.interrupted)
             sys.exit()
 
-        self.io.tool_warning("\n\n^C again to exit")
+        self.io.tool_warning(Prompts.get().ui.exit_prompt)
         self.last_keyboard_interrupt = now
 
     def get_inchat_relative_files(self):

@@ -9,6 +9,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from aider.prompts import Prompts
+
 
 class LintError:
     """Represents a lint error."""
@@ -19,6 +21,7 @@ class LintError:
         self.severity = severity  # "error", "warning"
     
     def __str__(self):
+        p = Prompts.get()
         return f"Line {self.line}: {self.message}"
 
 
@@ -32,6 +35,7 @@ class Linter:
     
     def __init__(self, io=None):
         self.io = io
+        self.prompts = Prompts.get()
     
     def lint(self, filepath):
         """
@@ -46,7 +50,7 @@ class Linter:
         path = Path(filepath)
         
         if not path.exists():
-            return False, [LintError(0, "File does not exist")]
+            return False, [LintError(0, self.prompts.errors.lint_file_not_exist)]
         
         try:
             content = path.read_text(encoding="utf-8")
@@ -54,7 +58,7 @@ class Linter:
             # Binary file - skip linting
             return True, []
         except IOError as e:
-            return False, [LintError(0, f"Cannot read file: {e}")]
+            return False, [LintError(0, self.prompts.errors.lint_cannot_read.format(error=e))]
         
         # Route to appropriate linter based on extension
         ext = path.suffix.lower()
@@ -87,13 +91,13 @@ class Linter:
         except SyntaxError as e:
             error = LintError(
                 e.lineno or 1,
-                f"Syntax error: {e.msg}",
+                self.prompts.errors.lint_syntax_error.format(msg=e.msg),
                 "error"
             )
             return False, [error]
         except ValueError as e:
             # Handle null bytes and other encoding issues
-            error = LintError(1, f"Parse error: {e}", "error")
+            error = LintError(1, self.prompts.errors.lint_parse_error.format(error=e), "error")
             return False, [error]
     
     def _lint_json(self, content):
@@ -107,7 +111,7 @@ class Linter:
         except json.JSONDecodeError as e:
             # Try to find the line number
             line = content[:e.pos].count('\n') + 1 if e.pos else 1
-            error = LintError(line, f"JSON error: {e.msg}", "error")
+            error = LintError(line, self.prompts.errors.lint_json_error.format(msg=e.msg), "error")
             return False, [error]
     
     def _remove_json_comments(self, content):
@@ -163,12 +167,16 @@ class Linter:
                     stack.pop()
                 else:
                     line = content[:match.start()].count('\n') + 1
-                    errors.append(LintError(line, f"Unexpected closing tag </{tag}>", "error"))
+                    errors.append(LintError(
+                        line,
+                        self.prompts.errors.lint_html_unexpected_close.format(tag=tag),
+                        "error"
+                    ))
             else:
                 stack.append(tag)
         
         if stack:
-            errors.append(LintError(1, f"Unclosed tags: {stack}", "error"))
+            errors.append(LintError(1, self.prompts.errors.lint_html_unclosed_tags.format(tags=stack), "error"))
         
         return len(errors) == 0, errors
     
@@ -191,7 +199,7 @@ class Linter:
                 line = e.problem_mark.line + 1
             else:
                 line = 1
-            error = LintError(line, f"YAML error: {e}", "error")
+            error = LintError(line, self.prompts.errors.lint_yaml_error.format(error=e), "error")
             return False, [error]
     
     def _lint_markdown(self, content):
@@ -207,7 +215,7 @@ class Linter:
             # Find the unclosed fence
             last_fence = fences[-1]
             line = content[:last_fence.start()].count('\n') + 1
-            errors.append(LintError(line, "Unclosed code fence", "warning"))
+            errors.append(LintError(line, self.prompts.errors.lint_unclosed_fence, "warning"))
         
         return len(errors) == 0, errors
     
@@ -256,12 +264,20 @@ class Linter:
                 if stack and stack[-1][0] == expected_open:
                     stack.pop()
                 else:
-                    error = LintError(line, f"Unexpected closing brace '{char}'", "error")
+                    error = LintError(
+                        line,
+                        self.prompts.errors.lint_unexpected_close_brace.format(char=char),
+                        "error"
+                    )
                     return False, [error]
         
         if stack:
             unclosed = [f"'{c}' (line {l})" for c, l in stack]
-            error = LintError(1, f"Unclosed braces: {', '.join(unclosed)}", "error")
+            error = LintError(
+                1,
+                self.prompts.errors.lint_unclosed_braces.format(braces=', '.join(unclosed)),
+                "error"
+            )
             return False, [error]
         
         return True, []

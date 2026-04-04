@@ -1,6 +1,8 @@
 import os
 import sys
+from pathlib import Path
 
+from aider.prompts import Prompts
 
 # ANSI color codes
 class Colors:
@@ -41,6 +43,7 @@ class InputOutput:
         self.multiline_mode = False
         self.placeholder = None
         self._use_color = pretty and os.environ.get("NO_COLOR") is None
+        self.prompts = Prompts.get()
 
     def _colorize(self, text, color):
         """Apply color if pretty mode is enabled."""
@@ -86,42 +89,44 @@ class InputOutput:
     def file_reading(self, filepath):
         """File being read."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix('read', Colors.BRIGHT_BLACK)} {rel_path}")
+        print(f"{self._prefix(self.prompts.ui.prefix_read, Colors.BRIGHT_BLACK)} {rel_path}")
 
     def file_added(self, filepath):
         """File added to context."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix('added', Colors.GREEN)} {rel_path}")
+        print(f"{self._prefix(self.prompts.ui.prefix_added, Colors.GREEN)} {rel_path}")
 
     def file_dropped(self, filepath):
         """File dropped from context."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix('dropped', Colors.YELLOW)} {rel_path}")
+        print(f"{self._prefix(self.prompts.ui.prefix_dropped, Colors.YELLOW)} {rel_path}")
 
     def file_created(self, filepath):
         """File created."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix('created', Colors.GREEN)} {rel_path}")
+        print(f"{self._prefix(self.prompts.ui.prefix_created, Colors.GREEN)} {rel_path}")
 
     def file_edited(self, filepath):
         """File edited."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix('edited', Colors.GREEN)} {rel_path}")
+        print(f"{self._prefix(self.prompts.ui.prefix_edited, Colors.GREEN)} {rel_path}")
 
     def file_deleted(self, filepath):
         """File deleted."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix('deleted', Colors.RED)} {rel_path}")
+        print(f"{self._prefix(self.prompts.ui.prefix_deleted, Colors.RED)} {rel_path}")
 
     # === Context Messages ===
     
     def files_allowed(self, count):
         """Files added to allowed list (from CLI)."""
-        print(f"{self._prefix('system', Colors.CYAN)} {count} file(s) available (use /add or read_file to include in context)")
+        msg = self.prompts.ui.files_available.format(count=count)
+        print(f"{self._prefix(self.prompts.ui.prefix_system, Colors.CYAN)} {msg}")
 
     def files_in_context(self, count):
         """Show number of files in context."""
-        print(f"{self._prefix('context', Colors.CYAN)} {count} file(s) in conversation")
+        msg = self.prompts.ui.files_in_context.format(count=count)
+        print(f"{self._prefix(self.prompts.ui.prefix_context, Colors.CYAN)} {msg}")
 
     # === Input Methods ===
     
@@ -149,6 +154,7 @@ class InputOutput:
             return None
 
     def write_text(self, path, content):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding=self.encoding) as f:
             f.write(content)
 

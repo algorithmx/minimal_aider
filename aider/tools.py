@@ -10,6 +10,8 @@ from dataclasses import dataclass, asdict
 from typing import List, Optional, Dict, Any
 from pathlib import Path
 
+from aider.prompts import Prompts
+
 
 @dataclass
 class FileEdit:
@@ -48,111 +50,106 @@ class FileDelete:
         return {"path": self.path}
 
 
-# Tool definitions for Anthropic API
-FILE_EDITING_TOOLS = [
-    {
-        "name": "read_file",
-        "description": """Read the content of a file.
-        
-Use this tool to access file content when you need to review or analyze code.
-You can only read files that have been made available to you - the user will specify which files you can access.
+def get_file_editing_tools() -> List[Dict[str, Any]]:
+    """Get tool definitions for Anthropic API.
+    
+    Returns:
+        List of tool definition dictionaries
+    """
+    prompts = Prompts.get()
+    
+    return [
+        {
+            "name": "read_file",
+            "description": prompts.tools.read_file,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "The relative path to the file to read"
+                    }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "edit_file",
+            "description": prompts.tools.edit_file,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "The relative path to the file to edit"
+                    },
+                    "search": {
+                        "type": "string",
+                        "description": "The exact text to search for. Use empty string to append."
+                    },
+                    "replace": {
+                        "type": "string",
+                        "description": "The replacement text"
+                    }
+                },
+                "required": ["path", "search", "replace"]
+            }
+        },
+        {
+            "name": "create_file",
+            "description": prompts.tools.create_file,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "The relative path for the new file"
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "The full content of the new file"
+                    }
+                },
+                "required": ["path", "content"]
+            }
+        },
+        {
+            "name": "delete_file",
+            "description": prompts.tools.delete_file,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "The relative path to the file to delete"
+                    }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "rename_file",
+            "description": prompts.tools.rename_file,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "old_path": {
+                        "type": "string",
+                        "description": "The current relative path"
+                    },
+                    "new_path": {
+                        "type": "string",
+                        "description": "The new relative path"
+                    }
+                },
+                "required": ["old_path", "new_path"]
+            }
+        }
+    ]
 
-Use this when:
-- You need to understand existing code before making changes
-- The user asks about specific files
-- You need to gather context before proposing edits""",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "The relative path to the file to read"
-                }
-            },
-            "required": ["path"]
-        }
-    },
 
-    {
-        "name": "edit_file",
-        "description": """Apply an edit to an existing file using SEARCH/REPLACE.
-        
-The search parameter must EXACTLY match the current file content, including:
-- All whitespace (spaces, tabs, newlines)
-- Comments and docstrings
-- Indentation
-
-Use empty string for search to append to end of file.""",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "The relative path to the file to edit"
-                },
-                "search": {
-                    "type": "string",
-                    "description": "The exact text to search for. Use empty string to append."
-                },
-                "replace": {
-                    "type": "string",
-                    "description": "The replacement text"
-                }
-            },
-            "required": ["path", "search", "replace"]
-        }
-    },
-    {
-        "name": "create_file",
-        "description": "Create a new file with the given content.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "The relative path for the new file"
-                },
-                "content": {
-                    "type": "string",
-                    "description": "The full content of the new file"
-                }
-            },
-            "required": ["path", "content"]
-        }
-    },
-    {
-        "name": "delete_file",
-        "description": "Delete a file from the project.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "The relative path to the file to delete"
-                }
-            },
-            "required": ["path"]
-        }
-    },
-    {
-        "name": "rename_file",
-        "description": "Rename or move a file.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "old_path": {
-                    "type": "string",
-                    "description": "The current relative path"
-                },
-                "new_path": {
-                    "type": "string",
-                    "description": "The new relative path"
-                }
-            },
-            "required": ["old_path", "new_path"]
-        }
-    }
-]
+# Backward compatibility: module-level export
+FILE_EDITING_TOOLS = get_file_editing_tools()
 
 
 class ToolExecutor:
@@ -163,6 +160,7 @@ class ToolExecutor:
         self.backup_manager = backup_manager
         self.root = Path(root)
         self.results = []
+        self.prompts = Prompts.get()
     
     def execute_tool_calls(self, tool_calls: List[Any]) -> List[Dict[str, Any]]:
         """
@@ -232,9 +230,9 @@ class ToolExecutor:
             elif tool_name == "rename_file":
                 return self._rename_file(arguments)
             else:
-                return f"Error: Unknown tool '{tool_name}'"
+                return self.prompts.errors.unknown_tool.format(tool_name=tool_name)
         except Exception as e:
-            return f"Error executing {tool_name}: {str(e)}"
+            return self.prompts.errors.tool_execution_error.format(tool_name=tool_name, error=str(e))
     
     def _edit_file(self, args: Dict[str, Any]) -> str:
         """Execute edit_file tool."""
@@ -249,7 +247,7 @@ class ToolExecutor:
         
         # Check if file exists
         if not abs_path.exists():
-            return f"Error: File '{path}' does not exist"
+            return self.prompts.errors.file_not_exist.format(path=path)
         
         # Read current content
         current_content = self.io.read_text(str(abs_path)) or ""
@@ -265,15 +263,15 @@ class ToolExecutor:
             from aider.editblock import find_similar_lines
             similar = find_similar_lines(search, current_content, threshold=0.5)
             
-            error_msg = "SEARCH block did not match exactly."
+            error_msg = self.prompts.errors.search_no_match
             if similar:
-                error_msg += f"\n\nDid you mean:\n```\n{similar}\n```"
+                error_msg += "\n\n" + self.prompts.errors.did_you_mean.format(similar=similar)
             return f"Error: {error_msg}"
         
         # Write new content
         self.io.write_text(str(abs_path), new_content)
         
-        return f"Successfully edited '{path}'"
+        return self.prompts.ui.successfully_edited.format(path=path)
     
     def _create_file(self, args: Dict[str, Any]) -> str:
         """Execute create_file tool."""
@@ -285,7 +283,7 @@ class ToolExecutor:
         
         # Check if file already exists
         if abs_path.exists():
-            return f"Error: File '{path}' already exists. Use edit_file to modify it."
+            return self.prompts.errors.file_already_exists.format(path=path)
         
         # Create parent directories if needed
         abs_path.parent.mkdir(parents=True, exist_ok=True)
@@ -296,7 +294,7 @@ class ToolExecutor:
         # Write file
         self.io.write_text(str(abs_path), content)
         
-        return f"Successfully created '{path}'"
+        return self.prompts.ui.successfully_created.format(path=path)
     
     def _delete_file(self, args: Dict[str, Any]) -> str:
         """Execute delete_file tool."""
@@ -306,7 +304,7 @@ class ToolExecutor:
         abs_path = abs_path.resolve()
         
         if not abs_path.exists():
-            return f"Error: File '{path}' does not exist"
+            return self.prompts.errors.file_not_exist.format(path=path)
         
         # Backup before delete
         self.backup_manager.backup_file(str(abs_path))
@@ -314,7 +312,7 @@ class ToolExecutor:
         # Delete file
         abs_path.unlink()
         
-        return f"Successfully deleted '{path}'"
+        return self.prompts.ui.successfully_deleted.format(path=path)
     
     def _rename_file(self, args: Dict[str, Any]) -> str:
         """Execute rename_file tool."""
@@ -325,10 +323,10 @@ class ToolExecutor:
         new_abs = (self.root / new_path).resolve()
         
         if not old_abs.exists():
-            return f"Error: Source file '{old_path}' does not exist"
+            return self.prompts.errors.file_not_exist.format(path=old_path)
         
         if new_abs.exists():
-            return f"Error: Destination '{new_path}' already exists"
+            return self.prompts.errors.file_already_exists.format(path=new_path)
         
         # Backup both (old will be deleted, new will be created)
         self.backup_manager.backup_file(str(old_abs))
@@ -337,7 +335,7 @@ class ToolExecutor:
         # Rename
         old_abs.rename(new_abs)
         
-        return f"Successfully renamed '{old_path}' to '{new_path}'"
+        return self.prompts.ui.successfully_renamed.format(old_path=old_path, new_path=new_path)
     
     def _read_file(self, args: Dict[str, Any]) -> str:
         """Execute read_file tool."""
@@ -350,21 +348,21 @@ class ToolExecutor:
         try:
             abs_path.relative_to(self.root.resolve())
         except ValueError:
-            return f"Error: Access denied - '{path}' is outside the allowed directory"
+            return self.prompts.errors.access_denied.format(path=path)
         
         if not abs_path.exists():
-            return f"Error: File '{path}' does not exist"
+            return self.prompts.errors.file_not_exist.format(path=path)
         
         if not abs_path.is_file():
-            return f"Error: '{path}' is not a file"
+            return self.prompts.errors.not_a_file.format(path=path)
         
         # Read file content
         content = self.io.read_text(str(abs_path))
         
         if content is None:
-            return f"Error: Could not read '{path}'"
+            return self.prompts.errors.cannot_read.format(path=path)
         
-        # Return content with metadata
+        # Return content (wrapping happens in caller)
         return content
 
 
