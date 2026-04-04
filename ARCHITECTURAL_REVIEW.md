@@ -96,23 +96,6 @@ class Coder:              # Thin facade coordinating components
 - Changes to one adapter affect others
 - No clear module boundaries
 
-**Recommendation:**
-```
-aider/llm_client/
-├── __init__.py
-├── exceptions.py          # Exception classes
-├── adapters/
-│   ├── __init__.py
-│   ├── usage.py           # AdapterUsage
-│   ├── function_call.py   # AdapterFunctionCall
-│   ├── tool_call.py       # AdapterToolCall
-│   ├── message.py         # AdapterMessage
-│   ├── choice.py          # AdapterChoice, AdapterCompletion
-│   └── streaming.py       # AdapterDelta, AdapterStream*
-├── model_settings.py      # ModelSettings, ModelInfoManager
-└── client.py              # Model class (API client)
-```
-
 ---
 
 ### 3. Tight Coupling to Dependencies

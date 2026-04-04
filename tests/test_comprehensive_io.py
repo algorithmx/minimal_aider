@@ -7,6 +7,7 @@ import sys
 from io import StringIO
 from pathlib import Path
 from aider.io import InputOutput
+from aider.exceptions import FileOperationError, FileReadError, FileNotFoundError
 
 
 class TestInputOutputBasics:
@@ -83,24 +84,22 @@ class TestInputOutputFileOperations:
         assert content == "Hello, World!"
 
     def test_read_text_nonexistent_file(self, tmp_path):
-        """Test reading non-existent file."""
+        """Test reading non-existent file raises FileNotFoundError."""
         io = InputOutput()
-        content = io.read_text(str(tmp_path / "does_not_exist.txt"))
         
-        assert content is None
+        with pytest.raises(FileNotFoundError):
+            io.read_text(str(tmp_path / "does_not_exist.txt"))
 
     def test_read_text_binary_file(self, tmp_path):
-        """Test reading binary file."""
+        """Test reading binary file raises FileReadError."""
         test_file = tmp_path / "binary.bin"
         test_file.write_bytes(bytes([0x00, 0x01, 0x02, 0xFF]))
         
         io = InputOutput()
         # Binary files with invalid UTF-8 will cause UnicodeDecodeError
-        # and the method should return None
-        content = io.read_text(str(test_file))
-        
-        # Should return None for binary files that can't be decoded
-        assert content is None
+        # which should be raised as FileReadError
+        with pytest.raises(FileReadError):
+            io.read_text(str(test_file))
 
     def test_write_text(self, tmp_path):
         """Test writing text file."""

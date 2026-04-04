@@ -9,6 +9,7 @@ import mimetypes
 import os
 from pathlib import Path
 
+from aider.exceptions import FileOperationError
 from aider.utils import is_image_file
 
 
@@ -54,14 +55,14 @@ class FileManager:
     def get_abs_fnames_content(self):
         """Get content of tracked files."""
         for fname in list(self.abs_fnames):
-            content = self.io.read_text(fname)
-
-            if content is None:
+            try:
+                content = self.io.read_text(fname)
+                yield fname, content
+            except FileOperationError:
+                # File can't be read - remove from tracking and notify
                 relative_fname = self.get_rel_fname(fname)
                 self.io.file_dropped(relative_fname)
                 self.abs_fnames.remove(fname)
-            else:
-                yield fname, content
 
     def choose_fence(self):
         """Choose appropriate fence for code blocks."""
@@ -69,9 +70,12 @@ class FileManager:
         for _fname, content in self.get_abs_fnames_content():
             all_content += content + "\n"
         for _fname in self.abs_read_only_fnames:
-            content = self.io.read_text(_fname)
-            if content is not None:
+            try:
+                content = self.io.read_text(_fname)
                 all_content += content + "\n"
+            except FileOperationError:
+                # Skip files that can't be read
+                pass
 
         lines = all_content.splitlines()
         chosen_fence = None

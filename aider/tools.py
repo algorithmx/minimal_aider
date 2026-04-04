@@ -250,7 +250,10 @@ class ToolExecutor:
             return self.prompts.errors.file_not_exist.format(path=path)
         
         # Read current content
-        current_content = self.io.read_text(str(abs_path)) or ""
+        try:
+            current_content = self.io.read_text(str(abs_path))
+        except FileOperationError:
+            current_content = ""
         
         # Backup before edit
         self.backup_manager.backup_file(str(abs_path))
@@ -357,13 +360,11 @@ class ToolExecutor:
             return self.prompts.errors.not_a_file.format(path=path)
         
         # Read file content
-        content = self.io.read_text(str(abs_path))
-        
-        if content is None:
-            return self.prompts.errors.cannot_read.format(path=path)
-        
-        # Return content (wrapping happens in caller)
-        return content
+        try:
+            content = self.io.read_text(str(abs_path))
+            return content
+        except FileOperationError as e:
+            return self.prompts.errors.cannot_read.format(path=path, error=str(e))
 
 
 def convert_tool_calls_to_messages(tool_calls: List[Any]) -> List[Dict[str, Any]]:

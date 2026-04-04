@@ -2,6 +2,7 @@ import os
 import sys
 from pathlib import Path
 
+from aider.exceptions import FileOperationError, FileReadError, raise_from_os_error
 from aider.prompts import Prompts
 
 # ANSI color codes
@@ -147,11 +148,30 @@ class InputOutput:
         return True
 
     def read_text(self, path):
+        """Read text from a file.
+        
+        Args:
+            path: Path to the file to read
+            
+        Returns:
+            File content as string
+            
+        Raises:
+            FileNotFoundError: If file doesn't exist
+            FileAccessError: If permission denied
+            FileReadError: If file cannot be read (encoding issues, etc.)
+        """
         try:
             with open(path, "r", encoding=self.encoding) as f:
                 return f.read()
-        except (OSError, FileNotFoundError, UnicodeDecodeError):
-            return None
+        except OSError as e:
+            raise_from_os_error(path, e)
+        except UnicodeDecodeError as e:
+            raise FileReadError(
+                f"Failed to decode file: {path}", 
+                details=f"Encoding error: {e}",
+                cause=e
+            )
 
     def write_text(self, path, content):
         Path(path).parent.mkdir(parents=True, exist_ok=True)

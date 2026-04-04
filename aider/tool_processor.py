@@ -16,6 +16,7 @@ try:
 except ImportError:
     HAS_MCP = False
 
+from aider.exceptions import FileOperationError
 from aider.tools import get_file_editing_tools, ToolExecutor
 from aider.prompts import Prompts
 
@@ -23,7 +24,7 @@ from aider.prompts import Prompts
 class ToolProcessor:
     """Dispatches tool calls from LLM responses to appropriate handlers."""
 
-    def __init__(self, file_manager, edit_applier, io, root, dry_run=False):
+    def __init__(self, file_manager, edit_applier, io, root, dry_run=False, tool_executor=None):
         self.file_manager = file_manager
         self.edit_applier = edit_applier
         self.io = io
@@ -34,6 +35,7 @@ class ToolProcessor:
         self.num_tool_calls = 0
         self.max_tool_calls = 25
         self.prompts = Prompts.get()
+        self._tool_executor = tool_executor
 
     def get_tool_list(self):
         """Get flattened list of all tools including MCP and file editing tools."""
@@ -198,10 +200,8 @@ class ToolProcessor:
                 result = self.prompts.errors.not_a_file.format(path=path)
             else:
                 # Read file content
-                content = self.io.read_text(abs_path)
-                if content is None:
-                    result = self.prompts.errors.cannot_read.format(path=path)
-                else:
+                try:
+                    content = self.io.read_text(abs_path)
                     # Add file to active context
                     is_new = abs_path not in self.file_manager.abs_fnames
                     self.file_manager.abs_fnames.add(abs_path)
@@ -209,6 +209,8 @@ class ToolProcessor:
                     # Show output
                     if is_new:
                         self.io.file_reading(rel_path)
+                except FileOperationError as e:
+                    result = self.prompts.errors.cannot_read.format(path=path, error=str(e))
 
             tool_results.append({
                 "role": "user",
@@ -354,8 +356,10 @@ class ToolProcessor:
         if not tool_calls:
             return set(), []
 
-        # Create tool executor - use file_manager.root to get current root
-        executor = ToolExecutor(self.io, self.edit_applier.backup_manager, self.file_manager.root)
+        # Use injected executor or create new
+        executor = self._tool_executor or ToolExecutor(
+            self.io, self.edit_applier.backup_manager, self.file_manager.root
+        )
 
         # Execute tools
         tool_results = executor.execute_tool_calls(tool_calls)

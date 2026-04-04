@@ -6,6 +6,7 @@ Extracted from Coder to isolate UI command responsibilities.
 
 from pathlib import Path
 
+from aider.exceptions import FileOperationError
 from aider.prompts import Prompts
 
 
@@ -100,10 +101,11 @@ class SlashCommandHandler:
         self.file_manager.abs_fnames.add(abs_path)
 
         # Read file content
-        content = self.io.read_text(abs_path)
-        if content is None:
+        try:
+            content = self.io.read_text(abs_path)
+        except FileOperationError as e:
             p = Prompts.get()
-            self.io.tool_warning(p.errors.cannot_read.format(path=filepath))
+            self.io.tool_warning(p.errors.cannot_read.format(path=filepath, error=str(e)))
             return None
 
         rel_path = self.file_manager.get_rel_fname(abs_path)

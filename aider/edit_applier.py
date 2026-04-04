@@ -7,6 +7,7 @@ Extracted from Coder to isolate edit application responsibilities.
 from pathlib import Path
 
 from aider.backup import BackupManager
+from aider.exceptions import FileOperationError
 from aider.linter import Linter
 from aider.prompts import Prompts
 
@@ -14,12 +15,12 @@ from aider.prompts import Prompts
 class EditApplier:
     """Applies SEARCH/REPLACE edits and manages backup/lint lifecycle."""
 
-    def __init__(self, file_manager, io, dry_run=False):
+    def __init__(self, file_manager, io, dry_run=False, backup_manager=None, linter=None):
         self.file_manager = file_manager
         self.io = io
         self.dry_run = dry_run
-        self.backup_manager = BackupManager()
-        self.linter = Linter(io)
+        self.backup_manager = backup_manager or BackupManager()
+        self.linter = linter or Linter(io)
         self.last_edited_files = set()
         self.prompts = Prompts.get()
 
@@ -90,9 +91,9 @@ class EditApplier:
             self.backup_manager.backup_file(abs_path)
 
             # Read current content
-            if Path(abs_path).exists():
+            try:
                 file_content = self.io.read_text(abs_path)
-            else:
+            except FileOperationError:
                 file_content = ""
 
             # Apply the edit
@@ -143,23 +144,23 @@ class EditApplier:
             res += f"{fence[0]}\n<<<<<<< SEARCH\n{original}=======\n{updated}>>>>>>> REPLACE\n{fence[1]}\n"
 
             # Try to find similar lines
-            if Path(abs_path).exists():
+            try:
                 content = self.io.read_text(abs_path)
-                if content:
-                    similar = find_similar_lines(original, content)
-                    if similar:
-                        res += "\n"
-                        res += self.prompts.ui.did_you_mean_lines.format(path=path)
-                        res += "\n\n"
-                        res += f"{fence[0]}\n{similar}\n{fence[1]}\n\n"
-
-            if updated.strip() and Path(abs_path).exists():
-                content = self.io.read_text(abs_path)
-                if content and updated.strip() in content:
+                similar = find_similar_lines(original, content)
+                if similar:
+                    res += "\n"
+                    res += self.prompts.ui.did_you_mean_lines.format(path=path)
+                    res += "\n\n"
+                    res += f"{fence[0]}\n{similar}\n{fence[1]}\n\n"
+                
+                if updated.strip() and updated.strip() in content:
                     res += self.prompts.ui.replace_already_present
                     res += "\n"
                     res += self.prompts.ui.replace_lines_already_in.format(path=path)
                     res += "\n\n"
+            except FileOperationError:
+                # Skip similarity checking if we can't read the file
+                pass
 
         res += self.prompts.ui.search_must_match
         res += "\n"

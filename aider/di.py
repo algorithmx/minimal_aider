@@ -11,6 +11,9 @@ from aider.tool_processor import ToolProcessor
 from aider.stream_handler import StreamHandler
 from aider.slash_command_handler import SlashCommandHandler
 from aider.agentic_loop import AgenticLoop
+from aider.backup import BackupManager
+from aider.linter import Linter
+from aider.tools import ToolExecutor
 
 
 def build_coder_dependencies(main_model=None, io=None, **kwargs):
@@ -19,9 +22,26 @@ def build_coder_dependencies(main_model=None, io=None, **kwargs):
     dry_run = kwargs.get('dry_run', False)
 
     file_manager = FileManager(root, io)
-    edit_applier = EditApplier(file_manager, io, dry_run)
+
+    # Create shared dependencies first
+    backup_manager = BackupManager()
+    linter = Linter(io)
+
+    edit_applier = EditApplier(
+        file_manager, io, dry_run,
+        backup_manager=backup_manager,
+        linter=linter
+    )
+
     message_builder = MessageBuilder(file_manager)
-    tool_processor = ToolProcessor(file_manager, edit_applier, io, root, dry_run)
+
+    # Create ToolExecutor once, shared
+    tool_executor = ToolExecutor(io, backup_manager, root)
+    tool_processor = ToolProcessor(
+        file_manager, edit_applier, io, root, dry_run,
+        tool_executor=tool_executor
+    )
+
     stream_handler = StreamHandler(io)
     slash_command_handler = SlashCommandHandler(file_manager, io)
     agentic_loop = AgenticLoop(stream_handler, tool_processor, message_builder, io)

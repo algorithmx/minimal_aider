@@ -501,7 +501,7 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         ns.file_not_exist = "Error: File '{path}' does not exist"
         ns.not_a_file = "Error: '{path}' is not a file"
         ns.file_already_exists = "Error: File '{path}' already exists. Use edit_file to modify it."
-        ns.cannot_read = "Error: Could not read '{path}'"
+        ns.cannot_read = "Error: Could not read '{path}': {error}"
         ns.search_no_match = "SEARCH block did not match exactly."
         ns.did_you_mean = "Did you mean:\n```\n{similar}\n```"
         ns.access_denied = "Error: Access denied - '{path}' is outside the allowed directory"

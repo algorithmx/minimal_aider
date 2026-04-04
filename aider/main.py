@@ -127,11 +127,13 @@ def main(argv=None, input=None, output=None, return_coder=False):
     # Restore chat history if requested
     done_messages = []
     if args.restore_chat_history:
-        history_md = io.read_text(args.chat_history_file)
-        if history_md:
+        try:
+            history_md = io.read_text(args.chat_history_file)
             done_messages = split_chat_history_markdown(history_md)
             if args.verbose:
                 io.tool_output(prompts.ui.restored_messages.format(count=len(done_messages)))
+        except Exception as e:
+            io.tool_warning(f"Could not restore chat history: {e}")
 
     # Create Coder with dependency injection
     try:
@@ -175,10 +177,7 @@ def main(argv=None, input=None, output=None, return_coder=False):
             message_from_file = io.read_text(args.message_file)
             io.tool_output()
             coder.run(with_message=message_from_file)
-        except FileNotFoundError:
-            io.tool_error(prompts.ui.message_file_not_found.format(path=args.message_file))
-            return 1
-        except IOError as e:
+        except Exception as e:
             io.tool_error(prompts.ui.error_reading_message_file.format(error=e))
             return 1
         return 0
