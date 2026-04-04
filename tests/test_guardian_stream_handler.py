@@ -1,0 +1,253 @@
+"""
+Refactor guardian tests for Coder stream-handling methods.
+
+These tests exercise Coder methods (send, show_send_output_stream,
+show_send_output) that are slated for extraction into a future
+StreamHandler class.  Every test operates on Coder directly.
+"""
+
+import pytest
+
+from aider.llm_client import (
+    AdapterStreamChunk,
+    AdapterStreamChoice,
+    AdapterDelta,
+    AdapterCompletion,
+    AdapterChoice,
+    AdapterMessage,
+    AdapterToolCall,
+    AdapterFunctionCall,
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
+    from aider.coder import Coder
+    from aider.io import InputOutput
+
+    mock_model = type("MockModel", (), {
+        "name": "test-model",
+        "streaming": False,
+        "info": {"max_input_tokens": 100000},
+        "use_system_prompt": True,
+        "system_prompt_prefix": None,
+        "token_count": lambda self, x: 100,
+        "cache_control": False,
+        "edit_format": "whole",
+    })()
+    io = InputOutput()
+    coder = Coder(main_model=mock_model, io=io, fnames=fnames or [])
+    coder.root = str(tmp_path)
+    if read_only_fnames:
+        for f in read_only_fnames:
+            abs_f = str(tmp_path / f)
+            coder.abs_read_only_fnames.add(abs_f)
+    coder.dry_run = dry_run
+    return coder
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+class TestShowSendOutputStreamContent:
+    """1. Content chunks accumulate into partial_response_content and multi_response_content."""
+
+    def test_content_accumulation(self, tmp_path, capsys):
+        coder = _make_coder(tmp_path)
+        chunks = [
+            AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="Hello "))]),
+            AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="world"))]),
+        ]
+        result = list(coder.show_send_output_stream(iter(chunks)))
+
+        assert len(result) == 2
+        assert coder.partial_response_content == "Hello world"
+        assert coder.multi_response_content == "Hello world"
+        captured = capsys.readouterr()
+        assert captured.out == "Hello world"
+
+
+class TestShowSendOutputStreamReasoning:
+    """2. reasoning_content does not print but sets in_thinking flag."""
+
+    def test_reasoning_content_no_print(self, tmp_path, capsys):
+        coder = _make_coder(tmp_path)
+        chunks = [
+            AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(reasoning_content="thinking..."))]),
+            AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="answer"))]),
+        ]
+        result = list(coder.show_send_output_stream(iter(chunks)))
+
+        assert len(result) == 2
+        assert coder.partial_response_content == "answer"
+        captured = capsys.readouterr()
+        assert "thinking..." not in captured.out
+        assert captured.out == "answer"
+
+
+class TestShowSendOutputStreamToolCalls:
+    """3. Tool-call chunks are appended to partial_response_tool_call."""
+
+    def test_tool_calls_appended(self, tmp_path):
+        coder = _make_coder(tmp_path)
+        tc_chunk = AdapterStreamChunk(
+            choices=[
+                AdapterStreamChoice(
+                    delta=AdapterDelta(
+                        tool_calls=[{"index": 0, "function": {"name": "read_file", "arguments": ""}}]
+                    )
+                )
+            ]
+        )
+        chunks = [tc_chunk]
+        result = list(coder.show_send_output_stream(iter(chunks)))
+
+        assert len(result) == 1
+        assert len(coder.partial_response_tool_call) == 1
+        assert coder.partial_response_tool_call[0] is tc_chunk
+
+
+class TestShowSendOutputStreamFinishReason:
+    """4. finish_reason prints newline and returns early."""
+
+    def test_finish_reason_returns_early(self, tmp_path, capsys):
+        coder = _make_coder(tmp_path)
+        chunks = [
+            AdapterStreamChunk(
+                choices=[AdapterStreamChoice(delta=AdapterDelta(content="done"), finish_reason="stop")]
+            ),
+            AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="more"))]),
+        ]
+        result = list(coder.show_send_output_stream(iter(chunks)))
+
+        assert result == []
+        assert coder.partial_response_content == "done"
+        captured = capsys.readouterr()
+        assert captured.out == "done\n"
+
+
+class TestShowSendOutputContent:
+    """5. Non-streaming message content sets partial_response_content."""
+
+    def test_message_content(self, tmp_path, capsys):
+        coder = _make_coder(tmp_path)
+        completion = AdapterCompletion(
+            choices=[
+                AdapterChoice(
+                    message=AdapterMessage(content="non-streaming response"),
+                    finish_reason="stop",
+                )
+            ]
+        )
+        coder.show_send_output(completion)
+
+        assert coder.partial_response_content == "non-streaming response"
+        captured = capsys.readouterr()
+        assert "non-streaming response" in captured.out
+
+
+class TestShowSendOutputToolCalls:
+    """6. Non-streaming tool_calls build proper partial_response_tool_call list."""
+
+    def test_tool_calls_build_partial_response(self, tmp_path):
+        coder = _make_coder(tmp_path)
+        tool_call = AdapterToolCall(
+            id="call_1",
+            type="function",
+            function=AdapterFunctionCall(name="edit_file", arguments='{"path": "foo.py"}'),
+        )
+        completion = AdapterCompletion(
+            choices=[
+                AdapterChoice(
+                    message=AdapterMessage(content=None, tool_calls=[tool_call]),
+                    finish_reason="tool_calls",
+                )
+            ]
+        )
+        coder.show_send_output(completion)
+
+        assert len(coder.partial_response_tool_call) == 1
+        chunk = coder.partial_response_tool_call[0]
+        assert isinstance(chunk, AdapterStreamChunk)
+        delta = chunk.choices[0].delta
+        assert delta.tool_calls[0]["index"] == 0
+        assert delta.tool_calls[0]["id"] == "call_1"
+        assert delta.tool_calls[0]["type"] == "function"
+        assert delta.tool_calls[0]["function"]["name"] == "edit_file"
+        assert delta.tool_calls[0]["function"]["arguments"] == '{"path": "foo.py"}'
+
+
+class TestSendIntegration:
+    """7. send() integration mocks model.send_completion and verifies logging."""
+
+    def test_send_streaming(self, tmp_path):
+        coder = _make_coder(tmp_path)
+        coder.stream = True
+
+        chunk = AdapterStreamChunk(
+            choices=[AdapterStreamChoice(delta=AdapterDelta(content="streamed"))]
+        )
+
+        def mock_send_completion(messages, functions, stream, temperature, tools=None):
+            return (None, iter([chunk]))
+
+        coder.main_model.send_completion = mock_send_completion
+
+        logged = []
+        original_log = coder.io.log_llm_history
+
+        def capture_log(label, content):
+            logged.append((label, content))
+            return original_log(label, content)
+
+        coder.io.log_llm_history = capture_log
+
+        result = list(coder.send([{"role": "user", "content": "hi"}]))
+
+        assert len(result) == 1
+        assert result[0] is chunk
+        assert coder.partial_response_content == "streamed"
+        assert logged[0] == ("TO LLM", str([{"role": "user", "content": "hi"}]))
+        assert logged[1][0] == "LLM RESPONSE"
+        assert "streamed" in logged[1][1]
+
+    def test_send_non_streaming(self, tmp_path):
+        coder = _make_coder(tmp_path)
+        coder.stream = False
+
+        completion = AdapterCompletion(
+            choices=[
+                AdapterChoice(
+                    message=AdapterMessage(content="direct"),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+        def mock_send_completion(messages, functions, stream, temperature, tools=None):
+            return (None, completion)
+
+        coder.main_model.send_completion = mock_send_completion
+
+        logged = []
+        original_log = coder.io.log_llm_history
+
+        def capture_log(label, content):
+            logged.append((label, content))
+            return original_log(label, content)
+
+        coder.io.log_llm_history = capture_log
+
+        result = list(coder.send([{"role": "user", "content": "hi"}]))
+
+        assert result == []
+        assert coder.partial_response_content == "direct"
+        assert logged[0] == ("TO LLM", str([{"role": "user", "content": "hi"}]))
+        assert logged[1][0] == "LLM RESPONSE"
+        assert "direct" in logged[1][1]

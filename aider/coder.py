@@ -9,22 +9,11 @@ Merges functionality from:
 Removes git dependencies entirely.
 """
 
-import asyncio
-import base64
-import hashlib
 import json
-import mimetypes
 import os
-import re
 import sys
-import threading
 import time
-import traceback
-from collections import defaultdict
-from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
-from typing import List
 
 try:
     from mcp import ClientSession
@@ -34,25 +23,14 @@ try:
 except ImportError:
     HAS_MCP = False
 
-from aider import __version__
 from aider.prompts import Prompts
-from aider.llm_client import (
-    RETRY_TIMEOUT,
-    AnthropicExceptions,
-    build_tool_call_from_chunks,
-    convert_messages,
-    convert_tools,
-    remove_reasoning_content,
-)
-from aider.io import ConfirmGroup
-from aider.utils import debug_print, format_content, format_tokens, is_debug_mode, is_image_file
-from aider.backup import BackupManager
 from aider.edit_applier import EditApplier
-from aider.file_manager import FileManager, all_fences
-from aider.linter import Linter
+from aider.file_manager import FileManager
 from aider.message_builder import MessageBuilder, ChatChunks
-from aider.tools import FILE_EDITING_TOOLS, ToolExecutor
 from aider.tool_processor import ToolProcessor
+from aider.stream_handler import StreamHandler
+from aider.slash_command_handler import SlashCommandHandler
+from aider.agentic_loop import AgenticLoop, FinishReasonLength
 
 from aider.dump import dump  # noqa: F401
 
@@ -64,7 +42,7 @@ class UnknownEditFormat(ValueError):
         p = Prompts.get()
         super().__init__(
             p.errors.unknown_edit_format.format(
-                edit_format=edit_format, 
+                edit_format=edit_format,
                 valid_formats=', '.join(valid_formats)
             )
         )
@@ -74,33 +52,8 @@ class MissingAPIKeyError(ValueError):
     pass
 
 
-class FinishReasonLength(Exception):
-    pass
-
-
 class Coder:
     """Main Coder class implementing the agentic loop."""
-
-    # Class-level defaults (these will be shadowed by instance attributes in __init__)
-    last_aider_commit_hash = None
-    functions = None
-    num_exhausted_context_windows = 0
-    num_malformed_responses = 0
-    last_keyboard_interrupt = None
-    num_reflections = 0
-    max_reflections = 3
-    num_tool_calls_default = 0
-    max_tool_calls_default = 25
-    edit_format = None
-    yield_stream = False
-    temperature = None
-    message_cost = 0.0
-    add_cache_headers = False
-    cache_warming_thread = None
-    num_cache_warming_pings = 0
-    ignore_mentions = None
-    chat_language = None
-    mcp_servers = None
 
     @classmethod
     def create(
@@ -177,29 +130,38 @@ class Coder:
         total_tokens_sent=0,
         total_tokens_received=0,
         mcp_servers=None,
+        file_manager=None,
+        edit_applier=None,
+        message_builder=None,
+        tool_processor=None,
+        stream_handler=None,
+        slash_command_handler=None,
+        agentic_loop=None,
     ):
         self.io = io
         self.verbose = verbose
         self.main_model = main_model
 
-        # Initialize FileManager collaborator
-        # Set file_manager BEFORE root so so `root` property setter delegates to file_manager.
-        self.file_manager = FileManager(os.getcwd(), self.io)
+        # Initialize collaborators (with dependency injection support)
+        self.file_manager = file_manager or FileManager(os.getcwd(), self.io)
         self.root = os.getcwd()  # delegates to file_manager.root via property
 
-        # Initialize EditApplier collaborator
-        self.edit_applier = EditApplier(self.file_manager, self.io, dry_run)
-
-        # Initialize MessageBuilder collaborator
-        self.message_builder = MessageBuilder(self.file_manager)
-
-        # Initialize ToolProcessor collaborator
-        self.tool_processor = ToolProcessor(
+        self.edit_applier = edit_applier or EditApplier(self.file_manager, self.io, dry_run)
+        self.message_builder = message_builder or MessageBuilder(self.file_manager)
+        self.tool_processor = tool_processor or ToolProcessor(
             self.file_manager, self.edit_applier, self.io, self.root, dry_run
+        )
+        self.stream_handler = stream_handler or StreamHandler(self.io)
+        self.slash_command_handler = slash_command_handler or SlashCommandHandler(
+            self.file_manager, self.io
+        )
+        self.agentic_loop = agentic_loop or AgenticLoop(
+            self.stream_handler, self.tool_processor, self.message_builder, self.io
         )
 
         self.stream = stream and main_model.streaming
 
+        self.add_cache_headers = False
         if cache_prompts and self.main_model.cache_control:
             self.add_cache_headers = True
 
@@ -218,17 +180,26 @@ class Coder:
 
         self.ignore_mentions = ignore_mentions or set()
 
-        if cur_messages:
-            self.cur_messages = cur_messages
-        else:
-            self.cur_messages = []
-
-        if done_messages:
-            self.done_messages = done_messages
-        else:
-            self.done_messages = []
+        self.cur_messages = list(cur_messages) if cur_messages else []
+        self.done_messages = list(done_messages) if done_messages else []
 
         # Initialize per-instance mutable state
+        self.last_aider_commit_hash = None
+        self.functions = None
+        self.num_exhausted_context_windows = 0
+        self.num_malformed_responses = 0
+        self.last_keyboard_interrupt = None
+        self.num_reflections = 0
+        self.max_reflections = 3
+        self.num_tool_calls_default = 0
+        self.max_tool_calls_default = 25
+        self.edit_format = None
+        self.yield_stream = False
+        self.temperature = None
+        self.message_cost = 0.0
+        self.cache_warming_thread = None
+        self.chat_language = None
+
         self.aider_edited_files = set()
         self.partial_response_content = ""
         self.partial_response_tool_call = []
@@ -459,168 +430,7 @@ class Coder:
 
     def send_message(self, inp):
         """Main message sending logic (the agentic loop)."""
-        self.cur_messages += [dict(role="user", content=inp)]
-
-        # Main agentic loop - continues until no more tool calls
-        loop_iteration = 0
-        while True:
-            loop_iteration += 1
-            chunks = self.format_messages()
-            messages = chunks.all_messages()
-            
-
-
-            if not self.check_tokens(messages):
-                return
-
-            if self.verbose:
-                from aider.utils import show_messages
-
-                show_messages(messages)
-
-            self.multi_response_content = ""
-
-            retry_delay = 0.125
-            api_ex = AnthropicExceptions()
-            exhausted = False
-            interrupted = False
-
-            try:
-                while True:
-                    try:
-                        yield from self.send(messages)
-                        break
-                    except api_ex.exceptions_tuple() as err:
-                        ex_info = api_ex.get_ex_info(err)
-
-                        if ex_info.name == "ContextWindowExceededError":
-                            exhausted = True
-                            break
-
-                        should_retry = ex_info.retry
-                        if should_retry:
-                            retry_delay *= 2
-                            if retry_delay > RETRY_TIMEOUT:
-                                should_retry = False
-
-                        if not should_retry:
-                            self.io.tool_error(str(err))
-                            if ex_info.description:
-                                self.io.tool_error(ex_info.description)
-                            break
-
-                        self.io.tool_error(str(err))
-                        if ex_info.description:
-                            self.io.tool_warning(ex_info.description)
-                        p = Prompts.get()
-                        self.io.tool_output(p.ui.retrying_in.format(delay=retry_delay))
-                        time.sleep(retry_delay)
-                        continue
-
-                    except KeyboardInterrupt:
-                        interrupted = True
-                        break
-
-                    except FinishReasonLength:
-                        # Output limit hit
-                        if not self.main_model.info.get("supports_assistant_prefill"):
-                            exhausted = True
-                            break
-
-                        self.multi_response_content = self.get_multi_response_content_in_progress()
-
-                        if messages[-1]["role"] == "assistant":
-                            messages[-1]["content"] = self.multi_response_content
-                        else:
-                            p = Prompts.get()
-                            messages.append(
-                                dict(role="assistant", content=self.multi_response_content, prefix=True)
-                            )
-
-                    except Exception as err:
-                        lines = traceback.format_exception(type(err), err, err.__traceback__)
-                        self.io.tool_warning("".join(lines))
-                        self.io.tool_error(str(err))
-                        return
-            finally:
-                self.partial_response_content = self.get_multi_response_content_in_progress(True)
-                self.multi_response_content = ""
-
-            self.io.tool_output()
-            self.add_assistant_reply_to_cur_messages()
-
-            if exhausted:
-                self.show_exhausted_error()
-                self.num_exhausted_context_windows += 1
-                return
-
-            if interrupted:
-                p = Prompts.get()
-                if self.cur_messages and self.cur_messages[-1]["role"] == "user":
-                    self.cur_messages[-1]["content"] += "\n" + p.messages.keyboard_interrupt
-                else:
-                    self.cur_messages += [dict(role="user", content=p.messages.keyboard_interrupt)]
-                self.cur_messages += [
-                    dict(role="assistant", content=p.messages.interrupted_reply)
-                ]
-                return
-
-            # Process tool calls
-            tool_call_response = build_tool_call_from_chunks(self.partial_response_tool_call)
-            
-
-            
-            # Check tool call limit before processing
-            # Note: process_tool_calls increments num_tool_calls internally
-            if self.num_tool_calls >= self.max_tool_calls:
-                p = Prompts.get()
-                self.io.tool_warning(p.errors.max_tool_calls.format(max=self.max_tool_calls))
-                self.num_tool_calls = 0
-
-                break  # Exit the tool call loop
-            elif self.process_tool_calls(tool_call_response):
-                # process_tool_calls already incremented num_tool_calls
-                # Continue the conversation after tool calls - loop back
-
-                continue
-            else:
-                # Check if we had tool calls before resetting
-                had_tool_calls = self.num_tool_calls > 0
-                self.num_tool_calls = 0
-                
-                # Check if LLM wants to continue but didn't send tool calls
-                content_lower = (self.partial_response_content or "").lower()
-                wants_to_continue = any(phrase in content_lower for phrase in [
-                    "let me read", "let me check", "i'll read", "i will read",
-                    "need to read", "should read", "continue reading",
-                    "few more", "more files", "next file", "also read"
-                ])
-                
-                if wants_to_continue and had_tool_calls:
-    
-                    self.cur_messages.append({
-                        "role": "user",
-                        "content": Prompts.get().messages.go_ahead_read
-                    })
-                    continue
-                
-
-
-            # No tool calls to process, exit the loop
-            break
-
-        # Apply updates (fallback for text-based SEARCH/REPLACE)
-        edited = self.apply_updates()
-
-        if edited:
-            self.aider_edited_files.update(edited)
-            self.move_back_cur_messages(Prompts.get().messages.updated_files)
-        else:
-            # No edits applied - check if response contained attempted edits
-            if "<<<<<<< SEARCH" in self.partial_response_content:
-                p = Prompts.get()
-                self.io.tool_warning(p.errors.search_replace_not_applied)
-                self.io.tool_warning(p.errors.search_replace_no_match)
+        yield from self.agentic_loop.run(self, inp)
 
     def process_tool_calls(self, tool_call_response):
         """Process tool calls via ToolProcessor."""
@@ -656,7 +466,7 @@ class Coder:
         # Sync last_edited_files for Coder-level tracking
         self.last_edited_files = edited
         return edited
-    
+
     def _report_failed_edits(self, failed, passed):
         """Report failed edits - delegates to EditApplier."""
         self.edit_applier._report_failed_edits(failed, passed, self.fence)
@@ -664,19 +474,6 @@ class Coder:
     def _lint_edited_files(self, edited):
         """Lint edited files - delegates to EditApplier."""
         self.edit_applier._lint_edited_files(edited)
-    
-    def _lint_edited_files(self, edited):
-        """Lint edited files and report errors."""
-        if not hasattr(self, 'linter'):
-            self.linter = Linter(self.io)
-        
-        for filepath in edited:
-            is_valid, errors = self.linter.lint(filepath)
-            if not is_valid:
-                rel_path = self.get_rel_fname(filepath)
-                self.io.tool_warning(f"\nLint errors in {rel_path}:")
-                for error in errors:
-                    self.io.tool_warning(f"  Line {error.line}: {error.message}")
 
     def show_exhausted_error(self):
         """Show error when token limit is exhausted."""
@@ -732,105 +529,15 @@ class Coder:
 
     def send(self, messages, model=None, functions=None):
         """Send messages to LLM and stream response."""
-        if not model:
-            model = self.main_model
-
-        self.partial_response_content = ""
-        self.partial_response_tool_call = []
-
-        self.io.log_llm_history("TO LLM", str(messages))
-
-        completion = None
-
-        try:
-            tool_list = self.get_tool_list()
-
-            hash_object, completion = model.send_completion(
-                messages,
-                functions,
-                self.stream,
-                self.temperature,
-                tools=tool_list,
-            )
-
-            if self.stream:
-                yield from self.show_send_output_stream(completion)
-            else:
-                self.show_send_output(completion)
-
-        except AnthropicExceptions().exceptions_tuple():
-            raise
-        except KeyboardInterrupt as kbi:
-            raise kbi
-        finally:
-            self.io.log_llm_history(
-                "LLM RESPONSE",
-                format_content("ASSISTANT", self.partial_response_content),
-            )
-
-            if self.partial_response_content:
-                self.io.ai_output(self.partial_response_content)
+        yield from self.stream_handler.send(self, messages, model, functions)
 
     def show_send_output_stream(self, completion):
         """Stream output from LLM with support for thinking content."""
-        in_thinking = False
-        
-        for chunk in completion:
-            if chunk.choices:
-                delta = chunk.choices[0].delta
-                finish_reason = chunk.choices[0].finish_reason
-
-                # Handle thinking/reasoning content (hidden from output)
-                if hasattr(delta, 'reasoning_content') and delta.reasoning_content:
-                    if not in_thinking:
-                        in_thinking = True
-                    # Skip printing reasoning_content
-
-                if delta.content:
-                    if in_thinking:
-                        in_thinking = False
-                    self.multi_response_content += delta.content
-                    self.partial_response_content = self.multi_response_content
-                    print(delta.content, end="", flush=True)
-
-                if delta.tool_calls:
-                    self.partial_response_tool_call.append(chunk)
-
-                if finish_reason:
-                    print()  # New line after streaming
-                    return
-
-            yield chunk
+        yield from self.stream_handler.show_send_output_stream(self, completion)
 
     def show_send_output(self, completion):
         """Handle non-streaming output."""
-        if completion.choices:
-            message = completion.choices[0].message
-            if message.content:
-                self.partial_response_content = message.content
-                print(message.content)
-            if message.tool_calls:
-                # Convert AdapterToolCall objects to dicts for build_tool_call_from_chunks
-                tool_call_dicts = []
-                for i, tc in enumerate(message.tool_calls):
-                    tool_call_dicts.append({
-                        "index": i,
-                        "id": tc.id,
-                        "type": tc.type,
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        }
-                    })
-                self.partial_response_tool_call = [
-                    AdapterStreamChunk(
-                        choices=[
-                            AdapterStreamChoice(
-                                delta=AdapterDelta(tool_calls=tool_call_dicts)
-                            )
-                        ]
-                    )
-                ]
+        self.stream_handler.show_send_output(self, completion)
 
     def run_stream(self, user_message):
         """Run with streaming."""
@@ -855,146 +562,24 @@ class Coder:
 
     def get_input(self):
         """Get input from user with slash command support."""
-        while True:
-            # Convert absolute paths to relative for display
-            rel_fnames = [self.get_rel_fname(f) for f in sorted(self.abs_fnames)]
-            rel_read_only = [self.get_rel_fname(f) for f in sorted(self.abs_read_only_fnames)]
+        return self.slash_command_handler.get_input(self)
 
-            inp = self.io.get_input(
-                self.root,
-                rel_fnames,
-                [],  # No addable files without git
-                None,  # No commands
-                rel_read_only,
-            )
-            
-            # Handle slash commands
-            if inp.startswith('/'):
-                result = self._handle_slash_command(inp)
-                if result is not None:
-                    return result
-                # If result is None, continue the loop to get more input
-            else:
-                return inp
-    
     def _handle_slash_command(self, cmd):
         """Handle slash commands. Returns message to send, or None to continue."""
-        parts = cmd.strip().split(maxsplit=1)
-        if not parts:
-            return None
-        
-        command = parts[0].lower()
-        arg = parts[1] if len(parts) > 1 else ""
-        
-        if command in ('/quit', '/exit', '/bye'):
-            raise EOFError(Prompts.get().messages.keyboard_interrupt)
-        
-        elif command == '/add':
-            if not arg:
-                self.io.tool_warning(Prompts.get().errors.cmd_usage_add)
-                return None
-            return self._cmd_add(arg)
-        
-        elif command == '/drop':
-            if not arg:
-                self.io.tool_warning(Prompts.get().errors.cmd_usage_drop)
-                return None
-            return self._cmd_drop(arg)
-        
-        elif command == '/files' or command == '/ls':
-            return self._cmd_files()
-        
-        elif command == '/help':
-            return self._cmd_help()
-        
-        else:
-            p = Prompts.get()
-            self.io.tool_warning(p.errors.unknown_command.format(command=command))
-            self.io.tool_output(p.errors.type_help)
-            return None
-    
+        return self.slash_command_handler.handle_slash_command(self, cmd)
+
+    # Backward-compatible delegating methods for slash commands
     def _cmd_add(self, filepath):
-        """Add a file to the active context."""
-        abs_path = self.abs_root_path(filepath)
-        
-        if abs_path in self.abs_fnames:
-            self.io.info(f"'{filepath}' is already in the conversation context.")
-            return None
-        
-        if abs_path not in self.allowed_fnames:
-            # Check if file exists and is readable
-            p = Prompts.get()
-            if not Path(abs_path).exists():
-                self.io.tool_warning(p.errors.file_not_exist.format(path=filepath))
-                return None
-            if not Path(abs_path).is_file():
-                self.io.tool_warning(p.errors.not_a_file.format(path=filepath))
-                return None
-            # Add to allowed files
-            self.allowed_fnames.add(abs_path)
-        
-        # Add to active context
-        self.abs_fnames.add(abs_path)
-        
-        # Read file content
-        content = self.io.read_text(abs_path)
-        if content is None:
-            p = Prompts.get()
-            self.io.tool_warning(p.errors.cannot_read.format(path=filepath))
-            return None
-        
-        rel_path = self.get_rel_fname(abs_path)
-        self.io.file_added(rel_path)
-        
-        # Return a message that will add the file content to the conversation
-        p = Prompts.get()
-        return p.messages.cmd_add_result.format(path=rel_path, content=content)
-    
+        return self.slash_command_handler._cmd_add(self, filepath)
+
     def _cmd_drop(self, filepath):
-        """Remove a file from the active context."""
-        abs_path = self.abs_root_path(filepath)
-        
-        if abs_path not in self.abs_fnames:
-            self.io.tool_warning(f"'{filepath}' is not in the conversation context.")
-            return None
-        
-        self.abs_fnames.discard(abs_path)
-        rel_path = self.get_rel_fname(abs_path)
-        self.io.file_dropped(rel_path)
-        
-        p = Prompts.get()
-        return p.messages.cmd_drop_result.format(path=rel_path)
-    
+        return self.slash_command_handler._cmd_drop(self, filepath)
+
     def _cmd_files(self):
-        """List all allowed and active files."""
-        p = Prompts.get()
-        lines = [p.ui.file_status_title]
-        lines.append(p.ui.file_status_separator)
-        
-        if self.allowed_fnames:
-            lines.append(p.ui.allowed_files)
-            for f in sorted(self.allowed_fnames):
-                rel = self.get_rel_fname(f)
-                status = "[active]" if f in self.abs_fnames else ""
-                lines.append(f"  - {rel} {status}")
-        else:
-            lines.append("\nNo allowed files.")
-        
-        if self.abs_fnames:
-            lines.append(p.ui.active_in_context)
-            for f in sorted(self.abs_fnames):
-                lines.append(f"  - {self.get_rel_fname(f)}")
-        else:
-            lines.append(p.ui.no_active_files)
-        
-        lines.append("")
-        self.io.tool_output("\n".join(lines))
-        return None
-    
+        return self.slash_command_handler._cmd_files()
+
     def _cmd_help(self):
-        """Show help message."""
-        self.io.tool_output(Prompts.get().help.text)
-        return None
+        return self.slash_command_handler._cmd_help()
 
     def keyboard_interrupt(self):
         """Handle keyboard interrupt."""
@@ -1007,27 +592,3 @@ class Coder:
 
         self.io.tool_warning(Prompts.get().ui.exit_prompt)
         self.last_keyboard_interrupt = now
-
-    def get_inchat_relative_files(self):
-        """Get relative paths of files in chat."""
-        return [self.get_rel_fname(fname) for fname in self.abs_fnames]
-
-    def get_addable_relative_files(self):
-        """Get files that can be added (none without git)."""
-        return []
-
-    def get_all_relative_files(self):
-        """Get all known files."""
-        return self.get_inchat_relative_files()
-
-    def get_all_abs_files(self):
-        """Get all absolute file paths."""
-        return set(self.abs_fnames)
-
-
-# Need these for type hints in show_send_output
-from aider.llm_client import (  # noqa: E402
-    AdapterDelta,
-    AdapterStreamChunk,
-    AdapterStreamChoice,
-)

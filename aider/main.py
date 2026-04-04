@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from aider import __version__
 from aider.args import get_parser
 from aider.coder import Coder
+from aider.di import build_coder_dependencies
 from aider.io import InputOutput
 from aider.llm_client import Model, register_models
 from aider.mcp import load_mcp_servers
@@ -132,8 +133,14 @@ def main(argv=None, input=None, output=None, return_coder=False):
             if args.verbose:
                 io.tool_output(prompts.ui.restored_messages.format(count=len(done_messages)))
 
-    # Create Coder
+    # Create Coder with dependency injection
     try:
+        deps = build_coder_dependencies(
+            main_model=main_model,
+            io=io,
+            root=os.getcwd(),
+            dry_run=args.dry_run,
+        )
         coder = Coder(
             main_model=main_model,
             io=io,
@@ -143,6 +150,7 @@ def main(argv=None, input=None, output=None, return_coder=False):
             verbose=args.verbose,
             done_messages=done_messages,
             mcp_servers=mcp_servers,
+            **deps,
         )
     except Exception as e:
         io.tool_error(prompts.ui.error_creating_coder.format(error=e))
