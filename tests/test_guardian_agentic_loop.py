@@ -44,24 +44,17 @@ def _make_coder(tmp_path, fnames=None):
 
 
 class TestSendMessageNoToolCalls:
-    """1. Basic flow: user msg added, assistant reply added, apply_updates called."""
+    """1. Basic flow: user msg added, assistant reply added."""
 
     def test_send_message_no_tool_calls(self, tmp_path, monkeypatch):
         coder = _make_coder(tmp_path)
-
-        apply_called = [False]
 
         def mock_send(messages):
             coder.multi_response_content = "mock response"
             return
             yield  # make it a generator
 
-        def mock_apply_updates():
-            apply_called[0] = True
-            return set()
-
         monkeypatch.setattr(coder, "send", mock_send)
-        monkeypatch.setattr(coder, "apply_updates", mock_apply_updates)
 
         list(coder.send_message("hello"))
 
@@ -69,7 +62,6 @@ class TestSendMessageNoToolCalls:
         assert coder.cur_messages[0] == {"role": "user", "content": "hello"}
         # Assistant reply added
         assert coder.cur_messages[-1] == {"role": "assistant", "content": "mock response"}
-        assert apply_called[0] is True
 
 
 class TestSendMessageWithToolCalls:
@@ -100,7 +92,6 @@ class TestSendMessageWithToolCalls:
 
         monkeypatch.setattr(coder, "send", mock_send)
         monkeypatch.setattr(coder, "process_tool_calls", mock_process_tool_calls)
-        monkeypatch.setattr(coder, "apply_updates", lambda: set())
 
         list(coder.send_message("hello"))
 
@@ -127,7 +118,6 @@ class TestSendMessageToolCallLimit:
             yield
 
         monkeypatch.setattr(coder, "send", mock_send)
-        monkeypatch.setattr(coder, "apply_updates", lambda: set())
 
         list(coder.send_message("hello"))
 
@@ -150,7 +140,6 @@ class TestSendMessageExhausted:
             yield
 
         monkeypatch.setattr(coder, "send", mock_send)
-        monkeypatch.setattr(coder, "apply_updates", lambda: set())
 
         list(coder.send_message("hello"))
 
@@ -171,7 +160,6 @@ class TestSendMessageKeyboardInterrupt:
             yield
 
         monkeypatch.setattr(coder, "send", mock_send)
-        monkeypatch.setattr(coder, "apply_updates", lambda: set())
 
         list(coder.send_message("hello"))
 
@@ -214,7 +202,6 @@ class TestSendMessageWantsToContinue:
 
         monkeypatch.setattr(coder, "send", mock_send)
         monkeypatch.setattr(coder, "process_tool_calls", mock_process_tool_calls)
-        monkeypatch.setattr(coder, "apply_updates", lambda: set())
 
         list(coder.send_message("hello"))
 
@@ -225,51 +212,3 @@ class TestSendMessageWantsToContinue:
             if m["role"] == "user" and "Go ahead" in m.get("content", "")
         ]
         assert len(go_ahead_msgs) == 1
-
-
-class TestSendMessageApplyUpdatesMovesMessages:
-    """7. apply_updates returning files triggers move_back_cur_messages."""
-
-    def test_send_message_apply_updates_moves_messages(self, tmp_path, monkeypatch):
-        coder = _make_coder(tmp_path)
-        f = tmp_path / "edited.py"
-        f.write_text("x = 1\n")
-
-        def mock_send(messages):
-            coder.multi_response_content = "mock response"
-            return
-            yield
-
-        def mock_apply_updates():
-            return {str(f)}
-
-        monkeypatch.setattr(coder, "send", mock_send)
-        monkeypatch.setattr(coder, "apply_updates", mock_apply_updates)
-
-        list(coder.send_message("hello"))
-
-        assert str(f) in coder.aider_edited_files
-        # cur_messages moved to done_messages
-        assert len(coder.cur_messages) == 0
-        assert len(coder.done_messages) > 0
-
-
-class TestSendMessageSearchReplaceWarning:
-    """8. No edits applied but content contains SEARCH/REPLACE block -> warns."""
-
-    def test_send_message_search_replace_warning(self, tmp_path, monkeypatch, capsys):
-        coder = _make_coder(tmp_path)
-
-        def mock_send(messages):
-            coder.multi_response_content = "\n<<<<<<< SEARCH\ndef foo():\n=======\ndef bar():\n>>>>>>> REPLACE\n"
-            return
-            yield
-
-        monkeypatch.setattr(coder, "send", mock_send)
-        monkeypatch.setattr(coder, "apply_updates", lambda: set())
-
-        list(coder.send_message("hello"))
-
-        captured = capsys.readouterr()
-        combined = captured.out + captured.err
-        assert "SEARCH/REPLACE blocks found but none could be applied" in combined

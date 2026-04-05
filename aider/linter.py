@@ -310,3 +310,15 @@ class Linter:
         for filepath in filepaths:
             results[filepath] = self.lint(filepath)
         return results
+    
+    def format_lint_errors(self, errors):
+        """
+        Format lint errors for display.
+        
+        Args:
+            errors: List of LintError objects
+            
+        Returns:
+            Formatted string with all errors
+        """
+        return "\n".join(str(e) for e in errors)

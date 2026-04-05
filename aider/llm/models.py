@@ -6,6 +6,7 @@ interacting with the Anthropic API.
 """
 
 import hashlib
+import json
 import math
 import os
 import time
@@ -109,7 +110,7 @@ class Model(ModelSettings):
         model_info_provider: ModelInfoManager = None,
     ):
         """
-        Initialize Model with dependency injection.
+        Initialize Model with optional dependency injection.
         
         Args:
             model: Model name or alias
@@ -117,8 +118,8 @@ class Model(ModelSettings):
             editor_model: Optional editor model name
             editor_edit_format: Optional editor edit format
             verbose: Enable verbose output
-            llm_client: ILLMClient instance for API calls (required)
-            model_info_provider: IModelInfoProvider for model info (required)
+            llm_client: AnthropicClient instance for API calls (optional, created if None)
+            model_info_provider: ModelInfoManager for model info (optional, default used if None)
         """
         # Map alias to canonical name
         model = MODEL_ALIASES.get(model, model)
@@ -129,11 +130,11 @@ class Model(ModelSettings):
         self.weak_model = None
         self.editor_model = None
         
-        # Dependency injection - required
+        # Dependency injection - use defaults if not provided
         if llm_client is None:
-            raise ValueError("llm_client is required")
+            llm_client = AnthropicClient()
         if model_info_provider is None:
-            raise ValueError("model_info_provider is required")
+            model_info_provider = model_info_manager
         self._llm_client = llm_client
         self._model_info_provider = model_info_provider
 

@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from aider import __version__
 from aider.args import get_parser
 from aider.coder import Coder
-from aider.di import create_container
+
 from aider.io import InputOutput
 from aider.llm_client import Model, register_models
 from aider.mcp import load_mcp_servers
@@ -135,20 +135,9 @@ def main(argv=None, input=None, output=None, return_coder=False):
         except Exception as e:
             io.tool_warning(f"Could not restore chat history: {e}")
 
-    # Create Coder with DI container
+    # Create Coder via factory
     try:
-        container = create_container({
-            "root": os.getcwd(),
-            "dry_run": args.dry_run,
-            "verbose": args.verbose,
-            "timeout": 600,
-        })
-        
-        # Register instance overrides
-        container.register_instance(InputOutput, io)
-        container.register_instance("mcp_servers", mcp_servers)
-        
-        # Create Coder with all dependencies injected
+        # Create Coder with all dependencies injected via factory method
         coder = Coder.create(
             main_model=main_model,
             io=io,
@@ -158,7 +147,8 @@ def main(argv=None, input=None, output=None, return_coder=False):
             verbose=args.verbose,
             done_messages=done_messages,
             mcp_servers=mcp_servers,
-            use_container=True,
+            root=os.getcwd(),
+            dry_run=args.dry_run,
         )
     except Exception as e:
         io.tool_error(prompts.ui.error_creating_coder.format(error=e))

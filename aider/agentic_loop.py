@@ -169,16 +169,3 @@ class AgenticLoop:
 
             # No tool calls to process, exit the loop
             break
-
-        # Apply updates (fallback for text-based SEARCH/REPLACE)
-        edited = coder.apply_updates()
-
-        if edited:
-            coder.aider_edited_files.update(edited)
-            coder.move_back_cur_messages(Prompts.get().messages.updated_files)
-        else:
-            # No edits applied - check if response contained attempted edits
-            if "<<<<<<< SEARCH" in coder.partial_response_content:
-                p = Prompts.get()
-                self.io.tool_warning(p.errors.search_replace_not_applied)
-                self.io.tool_warning(p.errors.search_replace_no_match)

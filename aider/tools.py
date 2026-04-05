@@ -74,6 +74,29 @@ def get_file_editing_tools() -> List[Dict[str, Any]]:
             }
         },
         {
+            "name": "str_replace",
+            "description": prompts.tools.str_replace,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "The relative path to the file to edit"
+                    },
+                    "old_str": {
+                        "type": "string",
+                        "description": "The exact text to search for. Use empty string to append."
+                    },
+                    "new_str": {
+                        "type": "string",
+                        "description": "The replacement text"
+                    }
+                },
+                "required": ["path", "old_str", "new_str"]
+            }
+        },
+        {
+            # Backward compatibility: edit_file is an alias for str_replace
             "name": "edit_file",
             "description": prompts.tools.edit_file,
             "input_schema": {
@@ -221,8 +244,11 @@ class ToolExecutor:
         try:
             if tool_name == "read_file":
                 return self._read_file(arguments)
+            elif tool_name == "str_replace":
+                return self._str_replace(arguments)
             elif tool_name == "edit_file":
-                return self._edit_file(arguments)
+                # Backward compatibility: edit_file is now str_replace
+                return self._str_replace(arguments)
             elif tool_name == "create_file":
                 return self._create_file(arguments)
             elif tool_name == "delete_file":
@@ -234,13 +260,14 @@ class ToolExecutor:
         except Exception as e:
             return self.prompts.errors.tool_execution_error.format(tool_name=tool_name, error=str(e))
     
-    def _edit_file(self, args: Dict[str, Any]) -> str:
-        """Execute edit_file tool."""
+    def _str_replace(self, args: Dict[str, Any]) -> str:
+        """Execute str_replace tool."""
         from aider.editblock import do_replace
         
         path = args["path"]
-        search = args["search"]
-        replace = args["replace"]
+        # Support both new parameter names (old_str/new_str) and legacy names (search/replace)
+        old_str = args.get("old_str") or args.get("search", "")
+        new_str = args.get("new_str") or args.get("replace", "")
         
         abs_path = self.root / path
         abs_path = abs_path.resolve()
@@ -259,12 +286,12 @@ class ToolExecutor:
         self.backup_manager.backup_file(str(abs_path))
         
         # Apply edit
-        new_content = do_replace(str(abs_path), current_content, search, replace)
+        new_content = do_replace(str(abs_path), current_content, old_str, new_str)
         
         if new_content is None:
             # Try to provide helpful error message
             from aider.editblock import find_similar_lines
-            similar = find_similar_lines(search, current_content, threshold=0.5)
+            similar = find_similar_lines(old_str, current_content, threshold=0.5)
             
             error_msg = self.prompts.errors.search_no_match
             if similar:

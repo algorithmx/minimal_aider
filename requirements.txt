@@ -7,8 +7,6 @@
 
 # === CORE (Required for basic functionality) ===
 
-# LLM API calls (supports Anthropic, OpenAI, etc. via LiteLLM)
-litellm==1.75.0
 
 # MCP (Model Context Protocol) client
 mcp==1.6.0

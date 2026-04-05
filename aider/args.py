@@ -143,5 +143,11 @@ def get_parser():
         version=f"%(prog)s {__version__}",
         help="Show version and exit",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Perform a dry run without making changes",
+        default=False,
+    )
 
     return parser

@@ -1,117 +1,16 @@
 """
-Tests for the editblock module - SEARCH/REPLACE block parsing and application.
+Tests for the editblock module - core text replacement functions.
 """
 
 import pytest
 from aider.editblock import (
-    find_original_update_blocks,
     do_replace,
     perfect_replace,
     replace_most_similar_chunk,
     replace_part_with_missing_leading_whitespace,
     try_dotdotdots,
     find_similar_lines,
-    strip_filename,
-    find_filename,
 )
-
-
-class TestFindOriginalUpdateBlocks:
-    """Tests for parsing SEARCH/REPLACE blocks from LLM responses."""
-
-    def test_basic_block(self):
-        content = """
-example.py
-```python
-<<<<<<< SEARCH
-def old():
-    pass
-=======
-def new():
-    return 42
->>>>>>> REPLACE
-```
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        path, search, replace = edits[0]
-        assert path == "example.py"
-        assert "old()" in search
-        assert "new()" in replace
-
-    def test_multiple_blocks(self):
-        content = """
-file1.py
-```python
-<<<<<<< SEARCH
-a
-=======
-b
->>>>>>> REPLACE
-```
-
-file2.py
-```python
-<<<<<<< SEARCH
-x
-=======
-y
->>>>>>> REPLACE
-```
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 2
-        assert edits[0][0] == "file1.py"
-        assert edits[1][0] == "file2.py"
-
-    def test_empty_search_for_new_file(self):
-        content = """
-new_file.py
-```python
-<<<<<<< SEARCH
-=======
-def hello():
-    print("hello")
->>>>>>> REPLACE
-```
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        path, search, replace = edits[0]
-        assert path == "new_file.py"
-        assert search.strip() == ""
-        assert "hello()" in replace
-
-    def test_shell_code_blocks_ignored(self):
-        content = """
-```bash
-echo "hello"
-```
-
-file.py
-```python
-<<<<<<< SEARCH
-old
-=======
-new
->>>>>>> REPLACE
-```
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        assert edits[0][0] == "file.py"
-
-    def test_invalid_block_missing_divider(self):
-        content = """
-file.py
-```python
-<<<<<<< SEARCH
-old
->>>>>>> REPLACE
-```
-"""
-        with pytest.raises(ValueError, match="Expected.*==="):
-            list(find_original_update_blocks(content))
 
 
 class TestDoReplace:
@@ -139,7 +38,6 @@ class TestDoReplace:
         content = test_file.read_text()
         result = do_replace(str(test_file), content, "", "new line\n")
         assert "existing" in result
-        assert "new line" in result
         assert "new line" in result
 
 
@@ -180,28 +78,6 @@ class TestReplaceMostSimilarChunk:
         assert "line4_new" in result
 
 
-class TestFindFilename:
-    """Tests for filename extraction."""
-
-    def test_simple_filename(self):
-        lines = ["example.py\n", "```python\n"]
-        result = find_filename(lines, ("```", "```"), ["example.py"])
-        assert result == "example.py"
-
-    def test_filename_with_fence(self):
-        lines = ["```python example.py\n"]
-        result = strip_filename("```python example.py", ("```python", "```"))
-        assert "example.py" in result or result is None
-
-    def test_no_valid_filename_found(self):
-        # When no valid filename is found in preceding lines
-        # Lines without dots or slashes should not be treated as filenames
-        lines = ["# just a comment\n", "```python\n"]
-        result = find_filename(lines, ("```", "```"), ["file.py"])
-        # "just a comment" has no dots or path separators, so it may be returned
-        # but won't match valid_fnames - this is expected behavior
-
-
 class TestFindSimilarLines:
     """Tests for finding similar lines for error messages."""
 
@@ -217,3 +93,62 @@ class TestFindSimilarLines:
         content = "aaa\nbbb\nccc\n"
         result = find_similar_lines(search, content)
         assert result == ""
+
+
+class TestPerfectReplace:
+    """Tests for perfect_replace function."""
+
+    def test_perfect_match_returns_result(self):
+        whole_lines = ["line1\n", "line2\n", "line3\n"]
+        part_lines = ["line2\n"]
+        replace_lines = ["new_line2\n"]
+        result = perfect_replace(whole_lines, part_lines, replace_lines)
+        assert result == "line1\nnew_line2\nline3\n"
+
+    def test_no_match_returns_none(self):
+        whole_lines = ["line1\n", "line2\n", "line3\n"]
+        part_lines = ["nonexistent\n"]
+        replace_lines = ["replacement\n"]
+        result = perfect_replace(whole_lines, part_lines, replace_lines)
+        assert result is None
+
+
+class TestReplacePartWithMissingLeadingWhitespace:
+    """Tests for replace_part_with_missing_leading_whitespace function."""
+
+    def test_fixes_missing_leading_whitespace(self):
+        whole_lines = ["    def func():\n", "        pass\n"]
+        part_lines = ["def func():\n", "    pass\n"]  # Missing indentation
+        replace_lines = ["def func():\n", "    return 42\n"]
+        result = replace_part_with_missing_leading_whitespace(
+            whole_lines, part_lines, replace_lines
+        )
+        assert result is not None
+        assert "return 42" in result
+
+
+class TestTryDotdotdots:
+    """Tests for try_dotdotdots function."""
+
+    def test_ellipsis_handling(self):
+        whole = "line1\nline2\nline3\nline4\nline5\n"
+        part = "line2\n...\nline4\n"
+        replace = "line2_new\n...\nline4_new\n"
+        result = try_dotdotdots(whole, part, replace)
+        assert result is not None
+        assert "line2_new" in result
+        assert "line4_new" in result
+
+    def test_mismatched_ellipsis_raises_error(self):
+        whole = "line1\nline2\nline3\n"
+        part = "line1\n...\nline3\n"
+        replace = "line1\nXXX\nline3\n"  # Different ellipsis content
+        with pytest.raises(ValueError):
+            try_dotdotdots(whole, part, replace)
+
+    def test_no_ellipsis_returns_none(self):
+        whole = "line1\nline2\nline3\n"
+        part = "line1\nline2\n"
+        replace = "new1\nnew2\n"
+        result = try_dotdotdots(whole, part, replace)
+        assert result is None

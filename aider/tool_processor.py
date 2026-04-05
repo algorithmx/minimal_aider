@@ -113,7 +113,7 @@ class ToolProcessor:
         read_file_calls = []
         mcp_calls = []
 
-        file_tool_names = {'edit_file', 'create_file', 'delete_file', 'rename_file'}
+        file_tool_names = {'str_replace', 'create_file', 'delete_file', 'rename_file'}
 
         for tc in tool_calls:
             if tc.function and tc.function.name == 'read_file':
@@ -368,7 +368,7 @@ class ToolProcessor:
         edited = set()
         for tool_call in tool_calls:
             tool_name = tool_call.function.name
-            if tool_name in ('edit_file', 'create_file', 'delete_file', 'rename_file'):
+            if tool_name in ('str_replace', 'edit_file', 'create_file', 'delete_file', 'rename_file'):
                 tool_input = json.loads(tool_call.function.arguments) if tool_call.function.arguments else {}
                 path = tool_input.get('path') or tool_input.get('old_path')
                 if path:
@@ -380,7 +380,7 @@ class ToolProcessor:
                     if tool_name == 'create_file':
                         self.io.file_created(rel_path)
                         self.file_manager.abs_fnames.add(abs_path)
-                    elif tool_name == 'edit_file':
+                    elif tool_name == 'str_replace':
                         self.io.file_edited(rel_path)
                     elif tool_name == 'delete_file':
                         self.io.file_deleted(rel_path)

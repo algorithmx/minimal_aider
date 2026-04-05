@@ -15,8 +15,7 @@ Usage:
             self.backup_manager = backup_manager
 """
 
-from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, Union, runtime_checkable
+from typing import Any, Dict, List, Optional, Protocol, Set, runtime_checkable
 
 
 # =============================================================================
@@ -121,35 +120,6 @@ class ILinter(Protocol):
     
     def format_lint_errors(self, errors: List[Dict[str, Any]]) -> str:
         """Format lint errors for display."""
-        ...
-
-
-@runtime_checkable
-class IEditApplier(Protocol):
-    """Interface for applying edits."""
-    
-    @property
-    def backup_manager(self) -> IBackupManager:
-        """Get the backup manager."""
-        ...
-    
-    @backup_manager.setter
-    def backup_manager(self, value: IBackupManager) -> None:
-        """Set the backup manager."""
-        ...
-    
-    @property
-    def dry_run(self) -> bool:
-        """Get dry run mode."""
-        ...
-    
-    @dry_run.setter
-    def dry_run(self, value: bool) -> None:
-        """Set dry run mode."""
-        ...
-    
-    def apply_updates(self, content: str, fence: Tuple[str, str]) -> Set[str]:
-        """Apply SEARCH/REPLACE updates from content."""
         ...
 
 
@@ -285,33 +255,4 @@ class IInputOutput(Protocol):
         ...
 
 
-# =============================================================================
-# Abstract Base Classes (for inheritance)
-# =============================================================================
 
-class AbstractLLMClient(ABC):
-    """Abstract base class for LLM clients."""
-    
-    @abstractmethod
-    def get_client(self) -> Any:
-        """Get the underlying API client instance."""
-        pass
-    
-    @abstractmethod
-    def count_tokens(self, model: str, messages: List[Dict], system: Optional[str] = None) -> int:
-        """Count tokens in messages."""
-        pass
-
-
-class AbstractBackupManager(ABC):
-    """Abstract base class for backup managers."""
-    
-    @abstractmethod
-    def backup_file(self, path: str) -> None:
-        """Backup a single file."""
-        pass
-    
-    @abstractmethod
-    def restore_file(self, path: str) -> bool:
-        """Restore a file from backup."""
-        pass

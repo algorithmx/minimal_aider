@@ -178,10 +178,10 @@ class TestProcessToolCallsReadFileNotAFile:
         assert "not a file" in content_block["content"]
 
 
-class TestProcessToolCallsEditFile:
-    """6. edit_file tool edits the file and tracks edited files."""
+class TestProcessToolCallsStrReplace:
+    """6. str_replace tool edits the file and tracks edited files."""
 
-    def test_process_tool_calls_edit_file(self, tmp_path):
+    def test_process_tool_calls_str_replace(self, tmp_path):
         f = tmp_path / "edit_me.py"
         f.write_text("def old():\n    pass\n")
 
@@ -190,11 +190,11 @@ class TestProcessToolCallsEditFile:
         coder.abs_fnames.add(abs_path)
 
         tc = _make_tool_call(
-            "edit_file",
+            "str_replace",
             {
                 "path": "edit_me.py",
-                "search": "def old():\n    pass",
-                "replace": "def new():\n    return 42",
+                "old_str": "def old():\n    pass",
+                "new_str": "def new():\n    return 42",
             },
         )
         resp = _make_tool_call_response([tc])
@@ -256,7 +256,7 @@ class TestProcessToolCallsToolLimit:
 
 
 class TestProcessToolCallsMixed:
-    """9. Both read_file and edit_file in same response; read_file processed first."""
+    """9. Both read_file and str_replace in same response; read_file processed first."""
 
     def test_process_tool_calls_mixed(self, tmp_path):
         # Set up two files
@@ -272,8 +272,8 @@ class TestProcessToolCallsMixed:
 
         read_tc = _make_tool_call("read_file", {"path": "read_me.py"}, call_id="call_read")
         edit_tc = _make_tool_call(
-            "edit_file",
-            {"path": "edit_me.py", "search": "a = 1", "replace": "a = 2"},
+            "str_replace",
+            {"path": "edit_me.py", "old_str": "a = 1", "new_str": "a = 2"},
             call_id="call_edit",
         )
         resp = _make_tool_call_response([read_tc, edit_tc])
@@ -352,7 +352,7 @@ class TestGetToolListWithMcp:
 
 
 class TestApplyToolCallsCreatesBackup:
-    """12. apply_tool_calls uses backup_manager (now always available via EditApplier)."""
+    """12. apply_tool_calls uses backup_manager."""
 
     def test_apply_tool_calls_creates_backup(self, tmp_path):
         from aider.backup import BackupManager
@@ -364,18 +364,18 @@ class TestApplyToolCallsCreatesBackup:
         coder.abs_fnames.add(str(f))
 
         tc = _make_tool_call(
-            "edit_file",
-            {"path": "target.py", "search": "x = 1", "replace": "x = 2"},
+            "str_replace",
+            {"path": "target.py", "old_str": "x = 1", "new_str": "x = 2"},
         )
 
         coder.apply_tool_calls([tc])
 
-        # backup_manager is always available via EditApplier
+        # backup_manager should be available
         assert isinstance(coder.backup_manager, BackupManager)
 
 
 class TestApplyToolCallsEditedFiles:
-    """13. After successful edit, edited files are tracked in the return value."""
+    """13. After successful str_replace, edited files are tracked in the return value."""
 
     def test_apply_tool_calls_edited_files(self, tmp_path):
         f = tmp_path / "tracked.py"
@@ -385,8 +385,8 @@ class TestApplyToolCallsEditedFiles:
         coder.abs_fnames.add(str(f))
 
         tc = _make_tool_call(
-            "edit_file",
-            {"path": "tracked.py", "search": "val = 10", "replace": "val = 20"},
+            "str_replace",
+            {"path": "tracked.py", "old_str": "val = 10", "new_str": "val = 20"},
         )
 
         edited, tool_results = coder.apply_tool_calls([tc])
@@ -409,8 +409,8 @@ class TestApplyToolCallsDryRun:
         coder.abs_fnames.add(str(f))
 
         tc = _make_tool_call(
-            "edit_file",
-            {"path": "nolint.py", "search": "def foo():\n    pass", "replace": "def bar():\n    pass"},
+            "str_replace",
+            {"path": "nolint.py", "old_str": "def foo():\n    pass", "new_str": "def bar():\n    pass"},
         )
 
         edited, tool_results = coder.apply_tool_calls([tc])

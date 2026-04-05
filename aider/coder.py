@@ -26,7 +26,6 @@ except ImportError:
 
 from aider.interfaces import (
     IFileManager,
-    IEditApplier,
     IMessageBuilder,
     IToolProcessor,
     IAgenticLoop,
@@ -35,7 +34,6 @@ from aider.interfaces import (
     ILLMClient,
 )
 from aider.prompts import Prompts
-from aider.edit_applier import EditApplier
 from aider.file_manager import FileManager
 from aider.message_builder import MessageBuilder, ChatChunks
 from aider.tool_processor import ToolProcessor
@@ -77,7 +75,7 @@ class Coder:
         **kwargs,
     ):
         """
-        Factory method to create a Coder instance with DI container.
+        Factory method to create a Coder instance via the DI factory.
         
         Args:
             main_model: The Model instance (required)
@@ -140,7 +138,6 @@ class Coder:
         main_model,
         io,
         file_manager: IFileManager,
-        edit_applier: IEditApplier,
         message_builder: IMessageBuilder,
         tool_processor: IToolProcessor,
         stream_handler: IStreamHandler,
@@ -172,13 +169,12 @@ class Coder:
         Initialize Coder with all dependencies injected.
         
         All collaborator dependencies must be provided. Use Coder.create()
-        or the DI container to properly wire dependencies.
+        or the di factory function to properly wire dependencies.
         
         Args:
             main_model: The Model instance for LLM interactions
             io: InputOutput instance for user interaction
             file_manager: IFileManager implementation for file operations
-            edit_applier: IEditApplier implementation for applying edits
             message_builder: IMessageBuilder implementation for message formatting
             tool_processor: IToolProcessor implementation for tool execution
             stream_handler: IStreamHandler implementation for streaming
@@ -194,7 +190,6 @@ class Coder:
 
         # All collaborators are injected - no hidden instantiation
         self.file_manager = file_manager
-        self.edit_applier = edit_applier
         self.message_builder = message_builder
         self.tool_processor = tool_processor
         self.stream_handler = stream_handler
@@ -214,8 +209,6 @@ class Coder:
         self.message_tokens_received = 0
 
         self._dry_run = dry_run
-        # Keep edit_applier in sync
-        self.edit_applier.dry_run = dry_run
 
         self.num_cache_warming_pings = num_cache_warming_pings
         self.mcp_servers = mcp_servers
@@ -306,7 +299,6 @@ class Coder:
     @dry_run.setter
     def dry_run(self, value):
         self._dry_run = value
-        self.edit_applier.dry_run = value
 
     @property
     def num_tool_calls(self):
@@ -383,6 +375,11 @@ class Coder:
     def fences(self, value):
         self.file_manager.fences = value
 
+    @property
+    def backup_manager(self):
+        """Backward compatibility: delegate to edit_applier's backup_manager."""
+        return self.tool_processor.edit_applier.backup_manager
+
     # --- Delegating methods to FileManager ---
 
     def abs_root_path(self, path):
@@ -417,14 +414,6 @@ class Coder:
 
     def get_all_abs_files(self):
         return self.file_manager.get_all_abs_files()
-
-    @property
-    def backup_manager(self):
-        return self.edit_applier.backup_manager
-
-    @backup_manager.setter
-    def backup_manager(self, value):
-        self.edit_applier.backup_manager = value
 
     def get_readonly_files_messages(self):
         """Get messages for read-only files."""
@@ -493,29 +482,6 @@ class Coder:
     def apply_tool_calls(self, tool_calls):
         """Apply file editing tool calls via ToolProcessor."""
         return self.tool_processor.apply_tool_calls(tool_calls)
-
-    def apply_updates(self):
-        """
-        Apply file updates from LLM response using SEARCH/REPLACE blocks.
-        Delegates to EditApplier collaborator.
-
-        Returns:
-            Set of edited file paths
-        """
-        edited = self.edit_applier.apply_updates(
-            self.partial_response_content, self.fence
-        )
-        # Sync last_edited_files for Coder-level tracking
-        self.last_edited_files = edited
-        return edited
-
-    def _report_failed_edits(self, failed, passed):
-        """Report failed edits - delegates to EditApplier."""
-        self.edit_applier._report_failed_edits(failed, passed, self.fence)
-
-    def _lint_edited_files(self, edited):
-        """Lint edited files - delegates to EditApplier."""
-        self.edit_applier._lint_edited_files(edited)
 
     def show_exhausted_error(self):
         """Show error when token limit is exhausted."""

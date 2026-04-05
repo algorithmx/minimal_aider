@@ -30,25 +30,15 @@ classifiers = [
 
 dependencies = [
     # Core
-    "litellm>=1.75.0",
     "mcp>=1.6.0",
     "jsonschema>=4.25.0",
-    "pydantic>=2.11.7",
-    # CLI
-    "configargparse>=1.7.1",
-    "shtab>=1.7.2",
-    "prompt-toolkit>=3.0.51",
     # UI
-    "rich>=14.1.0",
-    "pyperclip>=1.9.0",
     "pillow>=11.3.0",
     # Network
-    "requests>=2.32.4",
     "httpx>=0.28.1",
     "python-dotenv>=1.1.1",
     # Data
     "pyyaml>=6.0.2",
-    "json5>=0.12.0",
     "importlib-resources>=6.5.2",
 ]
 

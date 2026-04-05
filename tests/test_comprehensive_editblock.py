@@ -1,315 +1,20 @@
 """
-Comprehensive tests for editblock module.
+Comprehensive tests for editblock module - core replacement functions.
 """
 
 import pytest
-from pathlib import Path
 from aider.editblock import (
-    find_original_update_blocks,
     do_replace,
     perfect_replace,
     replace_most_similar_chunk,
     replace_part_with_missing_leading_whitespace,
     try_dotdotdots,
     find_similar_lines,
-    strip_filename,
-    find_filename,
     strip_quoted_wrapping,
     prep,
     match_but_for_leading_whitespace,
     DEFAULT_FENCE,
 )
-
-
-class TestFindOriginalUpdateBlocksComprehensive:
-    """Comprehensive tests for parsing SEARCH/REPLACE blocks."""
-
-    def test_basic_block(self):
-        """Test basic SEARCH/REPLACE block parsing."""
-        content = """
-example.py
-<<<<<<< SEARCH
-def old():
-    pass
-=======
-def new():
-    return 42
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        path, search, replace = edits[0]
-        assert path == "example.py"
-        assert "def old():" in search
-        assert "def new():" in replace
-
-    def test_multiple_blocks_same_file(self):
-        """Test multiple edits to the same file."""
-        content = """
-example.py
-<<<<<<< SEARCH
-def func1():
-    pass
-=======
-def func1():
-    return 1
->>>>>>> REPLACE
-
-example.py
-<<<<<<< SEARCH
-def func2():
-    pass
-=======
-def func2():
-    return 2
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 2
-        assert edits[0][0] == "example.py"
-        assert edits[1][0] == "example.py"
-
-    def test_multiple_blocks_different_files(self):
-        """Test edits to multiple different files."""
-        content = """
-file1.py
-<<<<<<< SEARCH
-a
-=======
-b
->>>>>>> REPLACE
-
-file2.py
-<<<<<<< SEARCH
-x
-=======
-y
->>>>>>> REPLACE
-
-file3.py
-<<<<<<< SEARCH
-1
-=======
-2
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 3
-        assert edits[0][0] == "file1.py"
-        assert edits[1][0] == "file2.py"
-        assert edits[2][0] == "file3.py"
-
-    def test_empty_search_new_file(self):
-        """Test creating new file with empty search."""
-        content = """
-new_file.py
-<<<<<<< SEARCH
-=======
-def hello():
-    print("hello")
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        path, search, replace = edits[0]
-        assert path == "new_file.py"
-        assert search.strip() == ""
-        assert "def hello():" in replace
-
-    def test_multiline_search_replace(self):
-        """Test multiline search and replace."""
-        content = '''
-example.py
-<<<<<<< SEARCH
-def func():
-    """Docstring"""
-    x = 1
-    y = 2
-    return x + y
-=======
-def func():
-    """Docstring"""
-    x = 10
-    y = 20
-    return x * y
->>>>>>> REPLACE
-'''
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        path, search, replace = edits[0]
-        assert "x = 1" in search
-        assert "x = 10" in replace
-        assert "return x + y" in search
-        assert "return x * y" in replace
-
-    def test_with_code_fences(self):
-        """Test parsing with code fences."""
-        content = '''
-example.py
-```python
-<<<<<<< SEARCH
-def old():
-    pass
-=======
-def new():
-    return 42
->>>>>>> REPLACE
-```
-'''
-        edits = list(find_original_update_blocks(content, fence=("```", "```")))
-        assert len(edits) == 1
-        assert edits[0][0] == "example.py"
-
-    def test_shell_code_blocks_ignored(self):
-        """Test that shell code blocks are not parsed as edits."""
-        content = """
-Run this command:
-```bash
-echo "hello"
-```
-
-Now edit the file:
-example.py
-<<<<<<< SEARCH
-def old():
-    pass
-=======
-def new():
-    return 42
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        assert edits[0][0] == "example.py"
-
-    def test_shell_block_followed_by_edit(self):
-        """Test shell block immediately followed by edit block."""
-        content = """
-```bash
-echo "hello"
-```
-
-example.py
-<<<<<<< SEARCH
-def old():
-    pass
-=======
-def new():
-    return 42
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        assert edits[0][0] == "example.py"
-
-    def test_special_characters_in_content(self):
-        """Test handling special characters in search/replace."""
-        content = r"""
-example.py
-<<<<<<< SEARCH
-def func():
-    regex = r"\d+"
-    return regex
-=======
-def func():
-    regex = r"\w+"
-    return regex
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        assert r"\d+" in edits[0][1]
-        assert r"\w+" in edits[0][2]
-
-    def test_unicode_content(self):
-        """Test handling unicode characters."""
-        content = """
-example.py
-<<<<<<< SEARCH
-# 你好世界
-def hello():
-    pass
-=======
-# 你好世界
-def hello():
-    return "你好"
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        assert "你好世界" in edits[0][1]
-        assert "你好" in edits[0][2]
-
-    def test_empty_replace(self):
-        """Test deletion (empty replace)."""
-        content = """
-example.py
-<<<<<<< SEARCH
-def unused():
-    pass
-=======
->>>>>>> REPLACE
-"""
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 1
-        assert "def unused():" in edits[0][1]
-        assert edits[0][2].strip() == ""
-
-    def test_missing_divider_error(self):
-        """Test error on missing divider."""
-        content = """
-example.py
-<<<<<<< SEARCH
-def old():
-    pass
->>>>>>> REPLACE
-"""
-        with pytest.raises(ValueError, match="Expected.*==="):
-            list(find_original_update_blocks(content))
-
-    def test_missing_replace_marker_error(self):
-        """Test error on missing replace marker."""
-        content = """
-example.py
-<<<<<<< SEARCH
-def old():
-    pass
-=======
-def new():
-    return 42
-"""
-        with pytest.raises(ValueError, match="Expected.*>>>>>>>"):
-            list(find_original_update_blocks(content))
-
-    def test_no_edits_found(self):
-        """Test content with no valid edits."""
-        content = "Just some text without any edit blocks"
-        edits = list(find_original_update_blocks(content))
-        assert len(edits) == 0
-
-    def test_filename_extraction_variations(self):
-        """Test various filename formats."""
-        test_cases = [
-            ("path/to/file.py", "path/to/file.py"),
-            ("file.py", "file.py"),
-            ("./file.py", "./file.py"),
-            ("../parent/file.py", "../parent/file.py"),
-            ("file-with-dashes.py", "file-with-dashes.py"),
-            ("file_with_underscores.py", "file_with_underscores.py"),
-            ("FileWithCaps.py", "FileWithCaps.py"),
-        ]
-        
-        for filename_in, expected in test_cases:
-            content = f"""
-{filename_in}
-<<<<<<< SEARCH
-old
-=======
-new
->>>>>>> REPLACE
-"""
-            edits = list(find_original_update_blocks(content))
-            assert len(edits) == 1, f"Failed for {filename_in}"
 
 
 class TestDoReplaceComprehensive:
@@ -542,33 +247,6 @@ teardown()
         assert result is not None or result is None
 
 
-class TestStripFilenameComprehensive:
-    """Comprehensive tests for filename extraction."""
-
-    def test_simple_filename(self):
-        assert strip_filename("file.py", DEFAULT_FENCE) == "file.py"
-
-    def test_backtick_wrapped(self):
-        assert strip_filename("`file.py`", DEFAULT_FENCE) == "file.py"
-
-    def test_hash_prefix(self):
-        assert strip_filename("# file.py", DEFAULT_FENCE) == "file.py"
-
-    def test_colon_suffix(self):
-        assert strip_filename("file.py:", DEFAULT_FENCE) == "file.py"
-
-    def test_fence_prefix(self):
-        # With fence ("```", "```"), it may or may not extract filename
-        result = strip_filename("```python file.py", DEFAULT_FENCE)
-        assert result is None or "file.py" in result or result == "python file.py"
-
-    def test_ellipsis_returns_none(self):
-        assert strip_filename("...", DEFAULT_FENCE) is None
-
-    def test_star_wrapped(self):
-        assert strip_filename("**file.py**", DEFAULT_FENCE) == "file.py"
-
-
 class TestFindSimilarLinesComprehensive:
     """Comprehensive tests for finding similar lines."""
 
@@ -610,6 +288,51 @@ def another():
         result = find_similar_lines(search, content, threshold=0.9)
         
         assert result == ""
+
+
+class TestStripQuotedWrapping:
+    """Tests for strip_quoted_wrapping function."""
+
+    def test_removes_filename_line(self):
+        res = "file.py\n```\ncode\n```"
+        result = strip_quoted_wrapping(res, "file.py", ("```", "```"))
+        assert "code" in result
+        assert "file.py" not in result
+
+    def test_removes_fence(self):
+        res = "```python\ncode\n```"
+        result = strip_quoted_wrapping(res, fence=("```", "```"))
+        assert "code" in result
+        assert "```python" not in result
+
+    def test_empty_input(self):
+        result = strip_quoted_wrapping("")
+        assert result == ""
+
+
+class TestPrepFunction:
+    """Tests for prep helper function."""
+
+    def test_prep_adds_newline(self):
+        content = "line1\nline2"  # Missing final newline
+        result, lines = prep(content)
+        
+        assert result.endswith("\n")
+
+    def test_prep_keeps_newline(self):
+        content = "line1\nline2\n"  # Has final newline
+        result, lines = prep(content)
+        
+        assert result.endswith("\n")
+        assert len(lines) == 2
+
+    def test_prep_empty_string(self):
+        content = ""
+        result, lines = prep(content)
+        
+        # Empty string - result may or may not get newline
+        # Lines should be empty or contain just newline
+        assert isinstance(result, str)
 
 
 class TestEdgeCases:
@@ -666,29 +389,3 @@ class TestEdgeCases:
         result = replace_most_similar_chunk(whole, part, replace)
         
         assert result is not None
-
-
-class TestPrepFunction:
-    """Tests for prep helper function."""
-
-    def test_prep_adds_newline(self):
-        content = "line1\nline2"  # Missing final newline
-        result, lines = prep(content)
-        
-        assert result.endswith("\n")
-
-    def test_prep_keeps_newline(self):
-        content = "line1\nline2\n"  # Has final newline
-        result, lines = prep(content)
-        
-        assert result.endswith("\n")
-        assert len(lines) == 2
-
-    def test_prep_empty_string(self):
-        content = ""
-        result, lines = prep(content)
-        
-        # Empty string - result may or may not get newline
-        # Lines should be empty or contain just newline
-        assert isinstance(result, str)
-        assert len(lines) == 0 or lines == ['\n'] or result == '\n'

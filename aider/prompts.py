@@ -290,101 +290,68 @@ Respect and use existing conventions, libraries, etc that are already present in
 Take requests for changes to the supplied code.
 If the request is ambiguous, ask questions.
 
-Once you understand the request you MUST use SEARCH/REPLACE blocks to make changes.
+Once you understand the request you MUST use the available tools to make changes.
+You have access to file operation tools: view (read_file), str_replace, create, and delete.
 
-All changes to files must use this SEARCH/REPLACE block format.
-ONLY EVER RETURN CODE IN A SEARCH/REPLACE BLOCK!
+Use these tools exclusively to access and modify files. Do not output raw code blocks or SEARCH/REPLACE blocks in your response text.
 """
 
-        ns.system_reminder = """# SEARCH/REPLACE block Rules:
+        ns.system_reminder = """# Tool Usage Guidelines
 
-Every SEARCH/REPLACE block must use this format:
-1. The *FULL* file path alone on a line, verbatim. No bold asterisks, no quotes around it, no escaping of characters, etc.
-2. The opening fence and code language, eg: {fence[0]}python
-3. The start of search block: <<<<<<< SEARCH
-4. A contiguous chunk of lines to search for in the existing source code
-5. The dividing line: =======
-6. The lines to replace into the source code
-7. The end of the replace block: >>>>>>> REPLACE
-8. The closing fence: {fence[1]}
+You have access to the following tools for file operations:
 
-Use the *FULL* file path, as shown to you by the user.
+1. view (read_file) - Read the content of a file
+   - Use this to access files that haven't been loaded yet
+   - You can make multiple read_file calls in one response
+   - Continue until you have all the context you need
 
-Every *SEARCH* section must *EXACTLY MATCH* the existing file content, character for character, including all comments, docstrings, etc.
-If the file contains code or other data wrapped/escaped in json/xml/quotes or other containers, you need to propose edits to the literal contents of the file, including the container markup.
+2. str_replace - Apply edits to existing files
+   - The `old_str` parameter must EXACTLY match the current file content
+   - Include 3-5 lines of context in `old_str` to uniquely identify the location
+   - Break large changes into multiple small edits
+   - Use empty string for `old_str` to append to end of file
 
-SEARCH/REPLACE blocks will *only* replace the first match occurrence.
-Including multiple unique SEARCH/REPLACE blocks if needed.
-Include enough lines in each SEARCH section to uniquely match each set of lines that need to change.
+3. create - Create a new file with content
 
-Keep SEARCH/REPLACE blocks concise.
-Break large SEARCH/REPLACE blocks into a series of smaller blocks that each change a small portion of the file.
-Include just the changing lines, and a few surrounding lines if needed for uniqueness.
-Do not include long runs of unchanging lines in SEARCH/REPLACE blocks.
+4. delete - Delete a file
 
-Only create SEARCH/REPLACE blocks for files that the user has added to the chat!
+Key rules:
+- Only modify files that the user has made available to you
+- You CAN create new files without asking permission
+- Every `old_str` must *EXACTLY MATCH* existing content, character for character
+- If a file contains escaped/wrapped code, edit the literal file contents
+- Make minimal, focused changes
 
-**Exception:** You CAN create new files without asking permission! Just use an empty SEARCH section.
-
-To move code within a file, use 2 SEARCH/REPLACE blocks: 1 to delete it from its current location, 1 to insert it in the new location.
-
-Pay attention to which filenames the user wants you to edit, especially if they are asking you to create a new file.
-
-Example for creating a new file:
-
-new_file.py
-{fence[0]}python
-<<<<<<< SEARCH
-=======
-# New file content here
-def hello():
-    print("hello")
->>>>>>> REPLACE
-{fence[1]}
-
-Example for editing an existing file:
-
-existing_file.py
-{fence[0]}python
-<<<<<<< SEARCH
-def old_function():
-    return 1
-=======
-def new_function():
-    return 42
->>>>>>> REPLACE
-{fence[1]}
-
-ONLY EVER RETURN CODE IN A SEARCH/REPLACE BLOCK!
+When moving code: use 2 str_replace calls (delete from old location, insert at new location).
 """
 
         ns.message_builder_system = """You are an expert software engineer.
 You are pair programming with a user.
 
-You have access to tools for file operations. Use them to access and edit files.
+You have access to tools for file operations. Use them exclusively to access and edit files.
 
 AVAILABLE TOOLS:
 
-1. read_file - Read the content of a file
+1. view (read_file) - Read the content of a file
    - Use this to access files that haven't been loaded yet
    - You can make multiple read_file calls in one response
    - Continue using read_file until you have all the context you need
 
-2. edit_file - Apply SEARCH/REPLACE edits to existing files
-   - SEARCH must EXACTLY match (whitespace, comments, indentation)
-   - Include 3-5 lines of context in SEARCH to uniquely identify the location
+2. str_replace - Apply edits to existing files using old_str/new_str
+   - old_str must EXACTLY match the current file content (whitespace, comments, indentation)
+   - Include 3-5 lines of context in old_str to uniquely identify the location
    - Break large changes into multiple small edits
-   - Use empty search string "" to append to a file
+   - Use empty string for old_str to append to a file
 
-3. create_file - Create a new file with content
-4. delete_file - Delete a file
-5. rename_file - Rename or move a file
+3. create - Create a new file with content
+
+4. delete - Delete a file
 
 WORKFLOW:
-- Use read_file to load files you need to work with
+- Use view/read_file to load files you need to work with
 - You can read multiple files in parallel (make all read_file calls together)
 - After receiving file contents, you may read more files if needed
-- Then use edit_file/create_file/delete_file/rename_file to make changes
+- Then use str_replace/create/delete to make changes
 
 Be concise and helpful."""
 
@@ -485,22 +452,18 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         # Tool errors
         ns.max_tool_calls = "Reached maximum of {max} tool calls"
         
-        # Search/replace errors
+        # String replacement errors
+        ns.str_replace_no_match = "The old_str did not match the file content exactly."
+        ns.str_replace_not_applied = "str_replace tool calls found but none could be applied."
+        
+        # Backward compatibility - these may be referenced by legacy code
         ns.search_replace_not_applied = "SEARCH/REPLACE blocks found but none could be applied."
         ns.search_replace_no_match = "Please check that the SEARCH text exactly matches the file."
-        
-        # Edit block errors
-        ns.missing_filename = (
-            "Bad/missing filename. The filename must be alone on the line before the opening fence"
-            " {fence[0]}"
-        )
-        ns.expected_divider = "Expected `{divider}`"
-        ns.expected_updated = "Expected `{updated}` or `{divider}`"
         
         # Tool execution errors
         ns.file_not_exist = "Error: File '{path}' does not exist"
         ns.not_a_file = "Error: '{path}' is not a file"
-        ns.file_already_exists = "Error: File '{path}' already exists. Use edit_file to modify it."
+        ns.file_already_exists = "Error: File '{path}' already exists. Use str_replace (or edit_file) to modify it."
         ns.cannot_read = "Error: Could not read '{path}': {error}"
         ns.search_no_match = "SEARCH block did not match exactly."
         ns.did_you_mean = "Did you mean:\n```\n{similar}\n```"
@@ -532,10 +495,18 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         ns.unknown_edit_format = "Unknown edit format {edit_format}. Valid formats are: {valid_formats}"
         
         # Validation
-        ns.unpaired_dots = "Unpaired ... in SEARCH/REPLACE block"
-        ns.unmatched_dots = "Unmatched ... in SEARCH/REPLACE block"
         ns.could_not_find = "Could not find text to replace: {text}..."
         ns.multiple_matches = "Found multiple matches for: {text}..."
+        ns.unpaired_dots = "Unpaired ... in str_replace block"
+        ns.unmatched_dots = "Unmatched ... in str_replace block"
+        
+        # Backward compatibility - legacy edit block errors
+        ns.missing_filename = (
+            "Bad/missing filename. The filename must be alone on the line before the opening fence."
+        )
+        ns.expected_divider = "Expected `======="
+        ns.expected_updated = "Expected `>>>>>>> REPLACE` or `======="
+        
         
         # Edit applier errors
         ns.failed_to_parse_edits = "Failed to parse edits: {error}"
@@ -624,17 +595,26 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         ns.files_in_context = "{count} file(s) in conversation"
         
         # Edit applier messages
+        ns.str_replace_failed_title = "# {count} str_replace {calls} failed to match!"
+        ns.str_replace_no_exact_match = "## StrReplaceNoExactMatch: This old_str failed to exactly match lines in {path}"
+        ns.did_you_mean_lines = "Did you mean to match some of these actual lines from {path}?"
+        ns.replace_already_present = "Are you sure you need this str_replace call?"
+        ns.replace_lines_already_in = "The new_str content is already in {path}!"
+        ns.old_str_must_match = (
+            "The old_str parameter must exactly match an existing block of lines including all white"
+            " space, comments, indentation, docstrings, etc"
+        )
+        ns.other_calls_applied = "# The other {count} str_replace {calls} were applied successfully."
+        ns.dont_resend = "Don't re-send them. Just reply with fixed versions of the calls above."
+        
+        # Backward compatibility aliases for legacy code (using old placeholder names)
         ns.search_replace_failed_title = "# {count} SEARCH/REPLACE {blocks} failed to match!"
         ns.search_replace_no_exact_match = "## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in {path}"
-        ns.did_you_mean_lines = "Did you mean to match some of these actual lines from {path}?"
-        ns.replace_already_present = "Are you sure you need this SEARCH/REPLACE block?"
-        ns.replace_lines_already_in = "The REPLACE lines are already in {path}!"
         ns.search_must_match = (
             "The SEARCH section must exactly match an existing block of lines including all white"
             " space, comments, indentation, docstrings, etc"
         )
         ns.other_blocks_applied = "# The other {count} SEARCH/REPLACE {blocks} were applied successfully."
-        ns.dont_resend = "Don't re-send them. Just reply with fixed versions of the blocks above."
         
         # Lint messages
         ns.lint_errors_title = "\nLint errors in {path}:"
@@ -707,19 +687,23 @@ Use this when:
 - The user asks about specific files
 - You need to gather context before proposing edits"""
 
-        ns.edit_file = """Apply an edit to an existing file using SEARCH/REPLACE.
+        ns.str_replace = """Apply a string replacement edit to an existing file.
 
-The search parameter must EXACTLY match the current file content, including:
+The old_str parameter must EXACTLY match the current file content, character for character, including:
 - All whitespace (spaces, tabs, newlines)
 - Comments and docstrings
 - Indentation
 
-Use empty string for search to append to end of file."""
+Use empty string for old_str to append content to the end of a file."""
 
-        ns.create_file = "Create a new file with the given content."
+        ns.create = "Create a new file with the given content."
         
-        ns.delete_file = "Delete a file from the project."
+        ns.delete = "Delete a file from the project."
         
+        # Backward compatibility aliases for legacy code
+        ns.edit_file = ns.str_replace
+        ns.create_file = ns.create
+        ns.delete_file = ns.delete
         ns.rename_file = "Rename or move a file."
 
         object.__setattr__(instance, 'tools', ns)
@@ -771,16 +755,14 @@ Use empty string for search to append to end of file."""
             
             @staticmethod
             def get_messages(fence: tuple) -> List[Dict[str, Any]]:
-                """Get example messages with the given fence format.
+                """Get example messages with tool usage examples.
                 
                 Args:
-                    fence: Tuple of (opening_fence, closing_fence)
-                    
+                    fence: Tuple of (opening_fence, closing_fence) - kept for API compatibility
+                
                 Returns:
                     List of example message dictionaries
                 """
-                fence0, fence1 = fence
-                
                 return [
                     {
                         "role": "user",
@@ -788,48 +770,46 @@ Use empty string for search to append to end of file."""
                     },
                     {
                         "role": "assistant",
-                        "content": f"""To make this change we need to modify `mathweb/flask/app.py` to:
+                        "content": """To make this change we need to modify `mathweb/flask/app.py` to:
 
 1. Import the math package.
 2. Remove the existing factorial() function.
 3. Update get_factorial() to call math.factorial instead.
 
-Here are the SEARCH/REPLACE blocks:
+I'll use the str_replace tool to make these changes:
 
-mathweb/flask/app.py
-{fence0}python
-<<<<<<< SEARCH
-from flask import Flask
-=======
-import math
-from flask import Flask
->>>>>>> REPLACE
-{fence1}
+<tool_call>
+<name>str_replace</name>
+<arguments>
+{
+  "path": "mathweb/flask/app.py",
+  "old_str": "from flask import Flask",
+  "new_str": "import math\nfrom flask import Flask"
+}
+</arguments>
+</tool_call>
 
-mathweb/flask/app.py
-{fence0}python
-<<<<<<< SEARCH
-def factorial(n):
-    "compute factorial"
+<tool_call>
+<name>str_replace</name>
+<arguments>
+{
+  "path": "mathweb/flask/app.py",
+  "old_str": "def factorial(n):\n    \"compute factorial\"\n\n    if n == 0:\n        return 1\n    else:\n        return n * factorial(n-1)\n\n",
+  "new_str": ""
+}
+</arguments>
+</tool_call>
 
-    if n == 0:
-        return 1
-    else:
-        return n * factorial(n-1)
-
-=======
->>>>>>> REPLACE
-{fence1}
-
-mathweb/flask/app.py
-{fence0}python
-<<<<<<< SEARCH
-    return str(factorial(n))
-=======
-    return str(math.factorial(n))
->>>>>>> REPLACE
-{fence1}
-""",
+<tool_call>
+<name>str_replace</name>
+<arguments>
+{
+  "path": "mathweb/flask/app.py",
+  "old_str": "    return str(factorial(n))",
+  "new_str": "    return str(math.factorial(n))"
+}
+</arguments>
+</tool_call>""",
                     },
                     {
                         "role": "user",
@@ -837,36 +817,33 @@ mathweb/flask/app.py
                     },
                     {
                         "role": "assistant",
-                        "content": f"""To make this change we need to modify `main.py` and make a new file `hello.py`:
+                        "content": """To make this change we need to modify `main.py` and make a new file `hello.py`:
 
 1. Make a new hello.py file with hello() in it.
 2. Remove hello() from main.py and replace it with an import.
 
-Here are the SEARCH/REPLACE blocks:
+I'll use the create and str_replace tools:
 
-hello.py
-{fence0}python
-<<<<<<< SEARCH
-=======
-def hello():
-    "print a greeting"
+<tool_call>
+<name>create</name>
+<arguments>
+{
+  "path": "hello.py",
+  "content": "def hello():\n    \"print a greeting\"\n\n    print(\"hello\")\n"
+}
+</arguments>
+</tool_call>
 
-    print("hello")
->>>>>>> REPLACE
-{fence1}
-
-main.py
-{fence0}python
-<<<<<<< SEARCH
-def hello():
-    "print a greeting"
-
-    print("hello")
-=======
-from hello import hello
->>>>>>> REPLACE
-{fence1}
-""",
+<tool_call>
+<name>str_replace</name>
+<arguments>
+{
+  "path": "main.py",
+  "old_str": "def hello():\n    \"print a greeting\"\n\n    print(\"hello\")",
+  "new_str": "from hello import hello"
+}
+</arguments>
+</tool_call>""",
                     },
                 ]
         
