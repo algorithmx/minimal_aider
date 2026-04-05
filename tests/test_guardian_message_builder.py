@@ -14,7 +14,7 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
-    from aider.coder import Coder
+    from aider.di import create_coder
     from aider.io import InputOutput
 
     mock_model = type('MockModel', (), {
@@ -25,13 +25,11 @@ def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
         'cache_control': False, 'edit_format': 'whole',
     })()
     io = InputOutput()
-    coder = Coder(main_model=mock_model, io=io, fnames=fnames or [])
-    coder.root = str(tmp_path)
+    coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path), dry_run=dry_run)
     if read_only_fnames:
         for f in read_only_fnames:
             abs_f = str(tmp_path / f)
             coder.abs_read_only_fnames.add(abs_f)
-    coder.dry_run = dry_run
     return coder
 
 
@@ -56,19 +54,15 @@ class TestFormatChatChunksCustomPrefix:
     """Test 2: system_prompt_prefix is prepended when set."""
 
     def test_format_chat_chunks_system_prompt_custom_prefix(self, tmp_path):
-        from aider.coder import Coder
-        from aider.io import InputOutput
-
-        mock_model = type('MockModel', (), {
+        coder = _make_coder(tmp_path)
+        # Override the mock model with custom system_prompt_prefix
+        coder.main_model = type('MockModel', (), {
             'name': 'test-model', 'streaming': False,
             'info': {'max_input_tokens': 100000},
             'use_system_prompt': True, 'system_prompt_prefix': 'Custom prefix',
             'token_count': lambda self, x: 100,
             'cache_control': False, 'edit_format': 'whole',
         })()
-        io = InputOutput()
-        coder = Coder(main_model=mock_model, io=io, fnames=[])
-        coder.root = str(tmp_path)
 
         chunks = coder.format_chat_chunks()
 
@@ -83,19 +77,15 @@ class TestFormatChatChunksNoSystemPrompt:
     """Test 3: use_system_prompt=False yields user/assistant pair instead of system."""
 
     def test_format_chat_chunks_no_system_prompt(self, tmp_path):
-        from aider.coder import Coder
-        from aider.io import InputOutput
-
-        mock_model = type('MockModel', (), {
+        coder = _make_coder(tmp_path)
+        # Override the mock model with use_system_prompt=False
+        coder.main_model = type('MockModel', (), {
             'name': 'test-model', 'streaming': False,
             'info': {'max_input_tokens': 100000},
             'use_system_prompt': False, 'system_prompt_prefix': None,
             'token_count': lambda self, x: 100,
             'cache_control': False, 'edit_format': 'whole',
         })()
-        io = InputOutput()
-        coder = Coder(main_model=mock_model, io=io, fnames=[])
-        coder.root = str(tmp_path)
 
         chunks = coder.format_chat_chunks()
 

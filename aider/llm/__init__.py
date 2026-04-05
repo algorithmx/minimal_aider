@@ -26,7 +26,7 @@ from aider.llm.adapters import (
 )
 
 # Client
-from aider.llm.client import get_client, request_timeout
+from aider.llm.client import AnthropicClient, request_timeout
 
 # Exceptions
 from aider.llm.exceptions import (
@@ -78,7 +78,7 @@ __all__ = [
     "convert_tools",
     "stream_adapter",
     # Client
-    "get_client",
+    "AnthropicClient",
     "request_timeout",
     # Exceptions
     "EXCEPTIONS",

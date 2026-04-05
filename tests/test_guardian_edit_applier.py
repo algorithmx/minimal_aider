@@ -19,7 +19,7 @@ import pytest
 # ---------------------------------------------------------------------------
 
 def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
-    from aider.coder import Coder
+    from aider.di import create_coder
     from aider.io import InputOutput
 
     mock_model = type("MockModel", (), {
@@ -33,13 +33,11 @@ def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
         "edit_format": "whole",
     })()
     io = InputOutput()
-    coder = Coder(main_model=mock_model, io=io, fnames=fnames or [])
-    coder.root = str(tmp_path)
+    coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path), dry_run=dry_run)
     if read_only_fnames:
         for f in read_only_fnames:
             abs_f = str(tmp_path / f)
             coder.abs_read_only_fnames.add(abs_f)
-    coder.dry_run = dry_run
     return coder
 
 

@@ -17,7 +17,7 @@ import yaml
 from PIL import Image
 
 from aider.llm.adapters import convert_messages, convert_tools, convert_tool_choice
-from aider.llm.client import get_client, request_timeout
+from aider.llm.client import AnthropicClient, request_timeout
 from aider.llm.exceptions import AnthropicExceptions
 from aider.llm.reasoning import remove_reasoning_content
 
@@ -105,7 +105,21 @@ class Model(ModelSettings):
         editor_model=None,
         editor_edit_format=None,
         verbose=False,
+        llm_client: AnthropicClient = None,
+        model_info_provider: ModelInfoManager = None,
     ):
+        """
+        Initialize Model with dependency injection.
+        
+        Args:
+            model: Model name or alias
+            weak_model: Optional weak model name
+            editor_model: Optional editor model name
+            editor_edit_format: Optional editor edit format
+            verbose: Enable verbose output
+            llm_client: ILLMClient instance for API calls (required)
+            model_info_provider: IModelInfoProvider for model info (required)
+        """
         # Map alias to canonical name
         model = MODEL_ALIASES.get(model, model)
 
@@ -114,13 +128,21 @@ class Model(ModelSettings):
         self.max_chat_history_tokens = 1024
         self.weak_model = None
         self.editor_model = None
+        
+        # Dependency injection - required
+        if llm_client is None:
+            raise ValueError("llm_client is required")
+        if model_info_provider is None:
+            raise ValueError("model_info_provider is required")
+        self._llm_client = llm_client
+        self._model_info_provider = model_info_provider
 
         # Find extra settings
         self.extra_model_settings = next(
             (ms for ms in MODEL_SETTINGS if ms.name == "aider/extra_params"), None
         )
 
-        self.info = model_info_manager.get_model_info(model)
+        self.info = self._model_info_provider.get_model_info(model)
 
         # Validate environment
         res = self.validate_environment()
@@ -136,6 +158,10 @@ class Model(ModelSettings):
 
         if editor_model is not False:
             self.get_editor_model(editor_model, editor_edit_format)
+    
+    def _get_llm_client(self):
+        """Get the underlying Anthropic client."""
+        return self._llm_client.get_client()
 
     def _copy_fields(self, source):
         """Copy fields from ModelSettings instance to self."""
@@ -207,7 +233,12 @@ class Model(ModelSettings):
             self.weak_model = self
             return
 
-        self.weak_model = Model(self.weak_model_name, weak_model=False)
+        self.weak_model = Model(
+            self.weak_model_name,
+            weak_model=False,
+            llm_client=self._llm_client,
+            model_info_provider=self._model_info_provider,
+        )
         return self.weak_model
 
     def get_editor_model(self, provided_editor_model_name, editor_edit_format):
@@ -220,7 +251,12 @@ class Model(ModelSettings):
         if not self.editor_model_name or self.editor_model_name == self.name:
             self.editor_model = self
         else:
-            self.editor_model = Model(self.editor_model_name, editor_model=False)
+            self.editor_model = Model(
+                self.editor_model_name,
+                editor_model=False,
+                llm_client=self._llm_client,
+                model_info_provider=self._model_info_provider,
+            )
 
         if not self.editor_edit_format:
             self.editor_edit_format = self.editor_model.edit_format
@@ -238,11 +274,8 @@ class Model(ModelSettings):
         if isinstance(messages, list):
             try:
                 system, anthropic_msgs = convert_messages(messages)
-                kwargs = dict(model=self.name, messages=anthropic_msgs)
-                if system:
-                    kwargs["system"] = system
-                resp = get_client().messages.count_tokens(**kwargs)
-                return resp.input_tokens
+                # Use injected client
+                return self._llm_client.count_tokens(self.name, anthropic_msgs, system)
             except Exception:
                 # Fallback heuristic: ~4 chars per token
                 total = 0
@@ -425,7 +458,7 @@ class Model(ModelSettings):
             if extra_key in kwargs:
                 api_kwargs[extra_key] = kwargs[extra_key]
 
-        client = get_client(timeout=request_timeout)
+        client = self._get_llm_client()
 
         from aider.llm.adapters import adapt_response, stream_adapter
 

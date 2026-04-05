@@ -16,7 +16,7 @@ from aider.coder import FinishReasonLength
 
 
 def _make_coder(tmp_path, fnames=None):
-    from aider.coder import Coder
+    from aider.di import create_coder
     from aider.io import InputOutput
 
     mock_model = type(
@@ -34,8 +34,7 @@ def _make_coder(tmp_path, fnames=None):
         },
     )()
     io = InputOutput()
-    coder = Coder(main_model=mock_model, io=io, fnames=fnames or [])
-    coder.root = str(tmp_path)
+    coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path))
     return coder
 
 

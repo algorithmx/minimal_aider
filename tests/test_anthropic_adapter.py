@@ -133,17 +133,37 @@ class TestModel:
     def test_model_creation(self):
         """Test creating a model instance."""
         from aider.llm_client import Model
+        from aider.llm.models import ModelInfoManager
+        from aider.llm.client import AnthropicClient
+
+        # Create required dependencies
+        llm_client = AnthropicClient()
+        model_info_provider = ModelInfoManager()
 
         # Without API key, should still create but report missing key
-        model = Model("claude-sonnet-4-20250514")
+        model = Model(
+            "claude-sonnet-4-20250514",
+            llm_client=llm_client,
+            model_info_provider=model_info_provider
+        )
         assert model.name == "claude-sonnet-4-20250514"
         assert model.edit_format == "diff"
 
     def test_token_count_heuristic(self):
         """Test token counting fallback."""
         from aider.llm_client import Model
+        from aider.llm.models import ModelInfoManager
+        from aider.llm.client import AnthropicClient
 
-        model = Model("claude-sonnet-4-20250514")
+        # Create required dependencies
+        llm_client = AnthropicClient()
+        model_info_provider = ModelInfoManager()
+
+        model = Model(
+            "claude-sonnet-4-20250514",
+            llm_client=llm_client,
+            model_info_provider=model_info_provider
+        )
         # Should use fallback (~4 chars per token)
         count = model.token_count("Hello world")  # 11 chars
         assert count == 2  # 11 // 4 = 2

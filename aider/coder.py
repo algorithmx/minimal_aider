@@ -14,6 +14,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 try:
     from mcp import ClientSession
@@ -23,6 +24,16 @@ try:
 except ImportError:
     HAS_MCP = False
 
+from aider.interfaces import (
+    IFileManager,
+    IEditApplier,
+    IMessageBuilder,
+    IToolProcessor,
+    IAgenticLoop,
+    IStreamHandler,
+    ISlashCommandHandler,
+    ILLMClient,
+)
 from aider.prompts import Prompts
 from aider.edit_applier import EditApplier
 from aider.file_manager import FileManager
@@ -57,7 +68,7 @@ class Coder:
 
     @classmethod
     def create(
-        self,
+        cls,
         main_model=None,
         edit_format=None,
         io=None,
@@ -65,7 +76,20 @@ class Coder:
         summarize_from_coder=True,
         **kwargs,
     ):
-        """Factory method to create a Coder instance."""
+        """
+        Factory method to create a Coder instance with DI container.
+        
+        Args:
+            main_model: The Model instance (required)
+            edit_format: Edit format (only "whole" supported)
+            io: InputOutput instance (required)
+            from_coder: Optional Coder to copy state from
+            summarize_from_coder: Whether to summarize when switching formats
+            **kwargs: Additional arguments (fnames, root, dry_run, etc.)
+            
+        Returns:
+            New Coder instance with all dependencies injected
+        """
         if not main_model:
             from aider.llm_client import Model, DEFAULT_MODEL_NAME
 
@@ -99,7 +123,12 @@ class Coder:
 
         # Only support "whole" edit format for simplicity
         if edit_format == "whole":
-            res = Coder(main_model, io, **kwargs)
+            from aider.di import create_coder
+            res = create_coder(
+                main_model=main_model,
+                io=io,
+                **kwargs
+            )
             res.original_kwargs = dict(kwargs)
             return res
 
@@ -110,6 +139,13 @@ class Coder:
         self,
         main_model,
         io,
+        file_manager: IFileManager,
+        edit_applier: IEditApplier,
+        message_builder: IMessageBuilder,
+        tool_processor: IToolProcessor,
+        stream_handler: IStreamHandler,
+        slash_command_handler: ISlashCommandHandler,
+        agentic_loop: IAgenticLoop,
         fnames=None,
         allowed_fnames=None,
         read_only_fnames=None,
@@ -121,7 +157,7 @@ class Coder:
         dirty_commits=True,
         dry_run=False,
         map_tokens=1024,
-        use_git=True,  # Kept for API compatibility, ignored
+        use_git=True,  # Ignored, kept for API consistency
         restore_chat_history=False,
         cache_prompts=False,
         num_cache_warming_pings=0,
@@ -130,34 +166,40 @@ class Coder:
         total_tokens_sent=0,
         total_tokens_received=0,
         mcp_servers=None,
-        file_manager=None,
-        edit_applier=None,
-        message_builder=None,
-        tool_processor=None,
-        stream_handler=None,
-        slash_command_handler=None,
-        agentic_loop=None,
+        llm_client: Optional[ILLMClient] = None,
     ):
+        """
+        Initialize Coder with all dependencies injected.
+        
+        All collaborator dependencies must be provided. Use Coder.create()
+        or the DI container to properly wire dependencies.
+        
+        Args:
+            main_model: The Model instance for LLM interactions
+            io: InputOutput instance for user interaction
+            file_manager: IFileManager implementation for file operations
+            edit_applier: IEditApplier implementation for applying edits
+            message_builder: IMessageBuilder implementation for message formatting
+            tool_processor: IToolProcessor implementation for tool execution
+            stream_handler: IStreamHandler implementation for streaming
+            slash_command_handler: ISlashCommandHandler implementation for commands
+            agentic_loop: IAgenticLoop implementation for the main loop
+            llm_client: Optional ILLMClient for dependency injection
+            ... (other parameters)
+        """
         self.io = io
         self.verbose = verbose
         self.main_model = main_model
+        self._llm_client = llm_client
 
-        # Initialize collaborators (with dependency injection support)
-        self.file_manager = file_manager or FileManager(os.getcwd(), self.io)
-        self.root = os.getcwd()  # delegates to file_manager.root via property
-
-        self.edit_applier = edit_applier or EditApplier(self.file_manager, self.io, dry_run)
-        self.message_builder = message_builder or MessageBuilder(self.file_manager)
-        self.tool_processor = tool_processor or ToolProcessor(
-            self.file_manager, self.edit_applier, self.io, self.root, dry_run
-        )
-        self.stream_handler = stream_handler or StreamHandler(self.io)
-        self.slash_command_handler = slash_command_handler or SlashCommandHandler(
-            self.file_manager, self.io
-        )
-        self.agentic_loop = agentic_loop or AgenticLoop(
-            self.stream_handler, self.tool_processor, self.message_builder, self.io
-        )
+        # All collaborators are injected - no hidden instantiation
+        self.file_manager = file_manager
+        self.edit_applier = edit_applier
+        self.message_builder = message_builder
+        self.tool_processor = tool_processor
+        self.stream_handler = stream_handler
+        self.slash_command_handler = slash_command_handler
+        self.agentic_loop = agentic_loop
 
         self.stream = stream and main_model.streaming
 

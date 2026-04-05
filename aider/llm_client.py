@@ -1,17 +1,10 @@
 """
 Consolidated LLM client for Anthropic SDK.
 
-DEPRECATED: This module is kept for backward compatibility.
-Please use `aider.llm` package instead:
-
-    from aider.llm import Model, register_models
-    from aider.llm.adapters import adapt_response, convert_messages
-    from aider.llm.exceptions import AnthropicExceptions
-
-This module now re-exports all symbols from the new `aider.llm` package.
+This module re-exports all symbols from the new `aider.llm` package.
 """
 
-# Re-export everything from the new llm package for backward compatibility
+# Re-export everything from the new llm package
 from aider.llm import (  # noqa: F401
     # Adapters
     STOP_REASON_MAP,
@@ -31,7 +24,7 @@ from aider.llm import (  # noqa: F401
     convert_tools,
     stream_adapter,
     # Client
-    get_client,
+    AnthropicClient,
     request_timeout,
     # Exceptions
     EXCEPTIONS,
