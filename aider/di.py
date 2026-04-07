@@ -11,7 +11,10 @@ from aider.backup import BackupManager
 from aider.linter import Linter
 from aider.edit_applier import EditApplier
 
-def create_coder(main_model=None, io=None, root=None, dry_run=False, **kwargs):
+def create_coder(main_model=None, io=None, root=None, dry_run=False, 
+                 bash_enabled=True, bash_auto_confirm=False, bash_timeout=60,
+                 ssh_enabled=False, ssh_config=None, ssh_auto_confirm=False,
+                 **kwargs):
     """
     Create a Coder with all dependencies wired.
     """
@@ -31,6 +34,12 @@ def create_coder(main_model=None, io=None, root=None, dry_run=False, **kwargs):
         io=io,
         root=root,
         dry_run=dry_run,
+        bash_enabled=bash_enabled,
+        bash_auto_confirm=bash_auto_confirm,
+        bash_timeout=bash_timeout,
+        ssh_enabled=ssh_enabled,
+        ssh_config=ssh_config,
+        ssh_auto_confirm=ssh_auto_confirm,
     )
     stream_handler = StreamHandler(io=io)
     slash_command_handler = SlashCommandHandler(file_manager=file_manager, io=io)

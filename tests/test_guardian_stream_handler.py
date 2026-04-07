@@ -68,16 +68,16 @@ class TestShowSendOutputStreamContent:
         assert coder.partial_response_content == "Hello world"
         assert coder.multi_response_content == "Hello world"
         captured = capsys.readouterr()
-        assert captured.out == "Hello world"
+        assert captured.out == "Hello world\n"
 
 
 class TestShowSendOutputStreamReasoning:
-    """2. reasoning_content does not print but sets in_thinking flag."""
+    """2. reasoning_content does not print but sets in_thinking flag, but [thinking] status is shown."""
 
     def test_reasoning_content_no_print(self, tmp_path, capsys):
         coder = _make_coder(tmp_path)
         chunks = [
-            AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(reasoning_content="thinking..."))]),
+            AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(reasoning_content="internal reasoning text"))]),
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="answer"))]),
         ]
         result = list(coder.show_send_output_stream(iter(chunks)))
@@ -85,8 +85,13 @@ class TestShowSendOutputStreamReasoning:
         assert len(result) == 2
         assert coder.partial_response_content == "answer"
         captured = capsys.readouterr()
-        assert "thinking..." not in captured.out
-        assert captured.out == "answer"
+        # Raw reasoning content should not be in output
+        assert "internal reasoning text" not in captured.out
+        # But [thinking] status messages should be shown
+        assert "[thinking]" in captured.out
+        assert "thinking..." in captured.out  # Status message
+        assert "thinking complete" in captured.out  # Status message
+        assert "answer\n" in captured.out
 
 
 class TestShowSendOutputStreamToolCalls:
@@ -158,7 +163,7 @@ class TestShowSendOutputToolCalls:
         tool_call = AdapterToolCall(
             id="call_1",
             type="function",
-            function=AdapterFunctionCall(name="edit_file", arguments='{"path": "foo.py"}'),
+            function=AdapterFunctionCall(name="str_replace", arguments='{"path": "foo.py"}'),
         )
         completion = AdapterCompletion(
             choices=[
@@ -177,7 +182,7 @@ class TestShowSendOutputToolCalls:
         assert delta.tool_calls[0]["index"] == 0
         assert delta.tool_calls[0]["id"] == "call_1"
         assert delta.tool_calls[0]["type"] == "function"
-        assert delta.tool_calls[0]["function"]["name"] == "edit_file"
+        assert delta.tool_calls[0]["function"]["name"] == "str_replace"
         assert delta.tool_calls[0]["function"]["arguments"] == '{"path": "foo.py"}'
 
 

@@ -110,10 +110,7 @@ class Coder:
                 read_only_fnames=list(from_coder.abs_read_only_fnames),
                 done_messages=done_messages,
                 cur_messages=from_coder.cur_messages,
-                total_cost=from_coder.total_cost,
                 ignore_mentions=from_coder.ignore_mentions,
-                total_tokens_sent=from_coder.total_tokens_sent,
-                total_tokens_received=from_coder.total_tokens_received,
             )
             use_kwargs.update(update)
             use_kwargs.update(kwargs)
@@ -202,15 +199,7 @@ class Coder:
         if cache_prompts and self.main_model.cache_control:
             self.add_cache_headers = True
 
-        self.total_cost = total_cost
-        self.total_tokens_sent = total_tokens_sent
-        self.total_tokens_received = total_tokens_received
-        self.message_tokens_sent = 0
-        self.message_tokens_received = 0
-
         self._dry_run = dry_run
-
-        self.num_cache_warming_pings = num_cache_warming_pings
         self.mcp_servers = mcp_servers
 
         self.ignore_mentions = ignore_mentions or set()
@@ -219,21 +208,8 @@ class Coder:
         self.done_messages = list(done_messages) if done_messages else []
 
         # Initialize per-instance mutable state
-        self.last_aider_commit_hash = None
         self.functions = None
-        self.num_exhausted_context_windows = 0
-        self.num_malformed_responses = 0
         self.last_keyboard_interrupt = None
-        self.num_reflections = 0
-        self.max_reflections = 3
-        self.num_tool_calls_default = 0
-        self.max_tool_calls_default = 25
-        self.edit_format = None
-        self.yield_stream = False
-        self.temperature = None
-        self.message_cost = 0.0
-        self.cache_warming_thread = None
-        self.chat_language = None
 
         self.aider_edited_files = set()
         self.partial_response_content = ""
@@ -320,6 +296,7 @@ class Coder:
     def mcp_tools(self):
         return self.tool_processor.mcp_tools
 
+        self.tool_processor.dry_run = value
     @mcp_tools.setter
     def mcp_tools(self, value):
         self.tool_processor.mcp_tools = value

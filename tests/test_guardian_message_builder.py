@@ -47,7 +47,7 @@ class TestFormatChatChunksSystemPrompt:
         assert len(chunks.system) == 1
         msg = chunks.system[0]
         assert msg["role"] == "system"
-        assert "You are an expert software engineer." in msg["content"]
+        assert "expert software engineer" in msg["content"]
 
 
 class TestFormatChatChunksCustomPrefix:
@@ -70,7 +70,7 @@ class TestFormatChatChunksCustomPrefix:
         msg = chunks.system[0]
         assert msg["role"] == "system"
         assert msg["content"].startswith("Custom prefix")
-        assert "You are an expert software engineer." in msg["content"]
+        assert "expert software engineer" in msg["content"]
 
 
 class TestFormatChatChunksNoSystemPrompt:
@@ -92,7 +92,7 @@ class TestFormatChatChunksNoSystemPrompt:
         assert len(chunks.system) == 2
         assert chunks.system[0]["role"] == "user"
         assert chunks.system[1]["role"] == "assistant"
-        assert "You are an expert software engineer." in chunks.system[0]["content"]
+        assert "expert software engineer" in chunks.system[0]["content"]
 
 
 class TestFormatChatChunksOrdering:

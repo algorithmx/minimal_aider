@@ -4,14 +4,7 @@ This module provides centralized, immutable prompt strings organized via a globa
 Prompts class. Once installed, prompts cannot be modified at runtime.
 
 Usage:
-    from aider.prompts import Prompts
-    
-    # Access prompts via the global instance
-    prompts = Prompts.get()
-    print(prompts.system.main_system)
-    
-    # Try to modify (will raise RuntimeError)
-    # prompts.system.main_system = "modified"  # RuntimeError!
+    TODO
 """
 
 import threading
@@ -162,15 +155,7 @@ class Prompts:
         raise a RuntimeError.
     
     Usage:
-        from aider.prompts import Prompts
-        
-        prompts = Prompts.get()
-        
-        # Access via attributes
-        main_prompt = prompts.system.main_system
-        
-        # Format templates
-        formatted = prompts.files.added_files.format(fnames="file.py")
+        TODO
     """
     
     _instance: Optional['Prompts'] = None
@@ -282,76 +267,13 @@ class Prompts:
     def _init_system(cls, instance: 'Prompts') -> None:
         """Initialize system prompts namespace."""
         ns = _PromptNamespace()
-        
-        ns.main_system = """Act as an expert software developer.
-Always use best practices when coding.
-Respect and use existing conventions, libraries, etc that are already present in the code base.
 
-Take requests for changes to the supplied code.
-If the request is ambiguous, ask questions.
+        ns.message_builder_system = """You are an expert software engineer pair-programming with a user.
 
-Once you understand the request you MUST use the available tools to make changes.
-You have access to file operation tools: view (read_file), str_replace, create, and delete.
-
-Use these tools exclusively to access and modify files. Do not output raw code blocks or SEARCH/REPLACE blocks in your response text.
-"""
-
-        ns.system_reminder = """# Tool Usage Guidelines
-
-You have access to the following tools for file operations:
-
-1. view (read_file) - Read the content of a file
-   - Use this to access files that haven't been loaded yet
-   - You can make multiple read_file calls in one response
-   - Continue until you have all the context you need
-
-2. str_replace - Apply edits to existing files
-   - The `old_str` parameter must EXACTLY match the current file content
-   - Include 3-5 lines of context in `old_str` to uniquely identify the location
-   - Break large changes into multiple small edits
-   - Use empty string for `old_str` to append to end of file
-
-3. create - Create a new file with content
-
-4. delete - Delete a file
-
-Key rules:
-- Only modify files that the user has made available to you
-- You CAN create new files without asking permission
-- Every `old_str` must *EXACTLY MATCH* existing content, character for character
-- If a file contains escaped/wrapped code, edit the literal file contents
-- Make minimal, focused changes
-
-When moving code: use 2 str_replace calls (delete from old location, insert at new location).
-"""
-
-        ns.message_builder_system = """You are an expert software engineer.
-You are pair programming with a user.
-
-You have access to tools for file operations. Use them exclusively to access and edit files.
-
-AVAILABLE TOOLS:
-
-1. view (read_file) - Read the content of a file
-   - Use this to access files that haven't been loaded yet
-   - You can make multiple read_file calls in one response
-   - Continue using read_file until you have all the context you need
-
-2. str_replace - Apply edits to existing files using old_str/new_str
-   - old_str must EXACTLY match the current file content (whitespace, comments, indentation)
-   - Include 3-5 lines of context in old_str to uniquely identify the location
-   - Break large changes into multiple small edits
-   - Use empty string for old_str to append to a file
-
-3. create - Create a new file with content
-
-4. delete - Delete a file
-
-WORKFLOW:
-- Use view/read_file to load files you need to work with
-- You can read multiple files in parallel (make all read_file calls together)
-- After receiving file contents, you may read more files if needed
-- Then use str_replace/create/delete to make changes
+Use the provided tools exclusively for all file operations. Do not output raw code blocks.
+Read files before editing. You may read multiple files in parallel.
+Break large changes into small, focused str_replace calls.
+old_str must exactly match current file content including all whitespace, comments, and indentation.
 
 Be concise and helpful."""
 
@@ -387,7 +309,7 @@ Any other messages in the chat may contain outdated versions of the files' conte
         ns.no_active_files = "\nNo files are currently in our conversation context."
         ns.use_read_file = "Use the read_file tool to read files you need, or ask me to add them."
         
-        ns.chat_files_assistant_reply = "Ok, I understand which files are available. I'll use the read_file tool to access file contents when needed."
+        ns.chat_files_assistant_reply = "Ok."
         ns.ok_reply = "Ok."
 
         object.__setattr__(instance, 'files', ns)
@@ -456,10 +378,6 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         ns.str_replace_no_match = "The old_str did not match the file content exactly."
         ns.str_replace_not_applied = "str_replace tool calls found but none could be applied."
         
-        # Backward compatibility - these may be referenced by legacy code
-        ns.search_replace_not_applied = "SEARCH/REPLACE blocks found but none could be applied."
-        ns.search_replace_no_match = "Please check that the SEARCH text exactly matches the file."
-        
         # Tool execution errors
         ns.file_not_exist = "Error: File '{path}' does not exist"
         ns.not_a_file = "Error: '{path}' is not a file"
@@ -499,14 +417,6 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         ns.multiple_matches = "Found multiple matches for: {text}..."
         ns.unpaired_dots = "Unpaired ... in str_replace block"
         ns.unmatched_dots = "Unmatched ... in str_replace block"
-        
-        # Backward compatibility - legacy edit block errors
-        ns.missing_filename = (
-            "Bad/missing filename. The filename must be alone on the line before the opening fence."
-        )
-        ns.expected_divider = "Expected `======="
-        ns.expected_updated = "Expected `>>>>>>> REPLACE` or `======="
-        
         
         # Edit applier errors
         ns.failed_to_parse_edits = "Failed to parse edits: {error}"
@@ -589,6 +499,12 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         ns.prefix_deleted = "deleted"
         ns.prefix_system = "system"
         ns.prefix_context = "context"
+        ns.prefix_llm = "llm"
+        ns.prefix_api = "api"
+        ns.prefix_retry = "retry"
+        ns.prefix_tool = "tool"
+        ns.prefix_thinking = "thinking"
+        ns.prefix_bash = "bash"
         
         # IO messages
         ns.files_available = "{count} file(s) available (use /add or read_file to include in context)"
@@ -606,15 +522,6 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         )
         ns.other_calls_applied = "# The other {count} str_replace {calls} were applied successfully."
         ns.dont_resend = "Don't re-send them. Just reply with fixed versions of the calls above."
-        
-        # Backward compatibility aliases for legacy code (using old placeholder names)
-        ns.search_replace_failed_title = "# {count} SEARCH/REPLACE {blocks} failed to match!"
-        ns.search_replace_no_exact_match = "## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in {path}"
-        ns.search_must_match = (
-            "The SEARCH section must exactly match an existing block of lines including all white"
-            " space, comments, indentation, docstrings, etc"
-        )
-        ns.other_blocks_applied = "# The other {count} SEARCH/REPLACE {blocks} were applied successfully."
         
         # Lint messages
         ns.lint_errors_title = "\nLint errors in {path}:"
@@ -650,6 +557,38 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         ns.read_only_files = "Read-only files: {count}"
         ns.mcp_servers_count = "MCP servers: {count}"
         ns.interactive_help = "Type your message, /add <file> to load a file, or /quit to exit."
+        
+        # Token status messages
+        ns.llm_sent_tokens = "sent {tokens} tokens"
+        ns.llm_waiting = "waiting for reply..."
+        ns.llm_received_tokens = "received {tokens} tokens"
+        ns.llm_empty_response = "warning: LLM returned empty response"
+        ns.llm_stream_incomplete = "warning: stream ended unexpectedly without completion signal"
+        ns.llm_thinking = "thinking..."
+        ns.llm_thinking_complete = "thinking complete"
+        
+        # Stream error messages
+        ns.stream_error = "stream error: {error}"
+        
+        # API/retry status messages
+        ns.api_error_retry = "{error} - retrying in {delay:.1f}s"
+        ns.api_error_final = "{error} - giving up"
+        ns.retry_exhausted = "retry limit reached for: {error}"
+        
+        # Limit hit messages
+        ns.token_limit_context = "context window exceeded (~{tokens} tokens)"
+        ns.token_limit_output = "output token limit reached"
+        
+        # Tool failure messages
+        ns.tool_execution_failed = "{tool_name} failed: {error}"
+        
+        # Bash tool messages
+        ns.bash_dangerous_warning = "⚠️  Potentially destructive command detected ({reason})!"
+        ns.bash_confirm = "Execute this command?"
+        ns.bash_running = "Running: {command}"
+        ns.bash_timeout = "Command timed out after {timeout}s"
+        ns.bash_not_found = "Command not found: {command}"
+        ns.bash_rejected = "Command rejected by user"
 
         object.__setattr__(instance, 'ui', ns)
     
@@ -677,34 +616,17 @@ The LLM can also use the read_file tool to access files dynamically.
         """Initialize tool definitions namespace."""
         ns = _PromptNamespace()
         
-        ns.read_file = """Read the content of a file.
+        ns.read_file = """Read the content of a file. Only files made available by the user can be read."""
 
-Use this tool to access file content when you need to review or analyze code.
-You can only read files that have been made available to you - the user will specify which files you can access.
+        ns.str_replace = """Replace old_str with new_str in an existing file. old_str must exactly match current file content (whitespace, indentation, comments). Use empty old_str to append."""
 
-Use this when:
-- You need to understand existing code before making changes
-- The user asks about specific files
-- You need to gather context before proposing edits"""
-
-        ns.str_replace = """Apply a string replacement edit to an existing file.
-
-The old_str parameter must EXACTLY match the current file content, character for character, including:
-- All whitespace (spaces, tabs, newlines)
-- Comments and docstrings
-- Indentation
-
-Use empty string for old_str to append content to the end of a file."""
-
-        ns.create = "Create a new file with the given content."
+        ns.create_file = "Create a new file with the given content."
         
-        ns.delete = "Delete a file from the project."
+        ns.delete_file = "Delete a file from the project."
         
-        # Backward compatibility aliases for legacy code
-        ns.edit_file = ns.str_replace
-        ns.create_file = ns.create
-        ns.delete_file = ns.delete
         ns.rename_file = "Rename or move a file."
+        
+        ns.bash = """Execute a shell command on the local machine where aider is running. Use for builds, tests, git operations, and file exploration. Commands require user approval; dangerous commands trigger extra warnings. Result format: [LOCAL] Exit code: N"""
 
         object.__setattr__(instance, 'tools', ns)
     
@@ -848,39 +770,6 @@ I'll use the create and str_replace tools:
                 ]
         
         object.__setattr__(instance, 'examples', ExamplesNamespace())
-
-
-# =============================================================================
-# BACKWARD COMPATIBILITY: Module-level exports
-# =============================================================================
-# These maintain compatibility with existing code that imports directly from
-# the prompts module. They delegate to the global Prompts instance.
-
-# System prompts
-main_system = property(lambda self: Prompts.get().system.main_system)
-system_reminder = property(lambda self: Prompts.get().system.system_reminder)
-
-# File messages  
-files_content_prefix = property(lambda self: Prompts.get().files.content_prefix)
-files_content_assistant_reply = property(lambda self: Prompts.get().files.assistant_reply)
-files_no_full_files = property(lambda self: Prompts.get().files.no_full_files)
-added_files = property(lambda self: Prompts.get().files.added_files)
-
-# Behavior prompts
-lazy_prompt = property(lambda self: Prompts.get().behaviors.lazy)
-overeager_prompt = property(lambda self: Prompts.get().behaviors.overeager)
-
-
-def example_messages(fence):
-    """Get example messages with the given fence format.
-    
-    Args:
-        fence: Tuple of (opening_fence, closing_fence)
-        
-    Returns:
-        List of example message dictionaries
-    """
-    return Prompts.get().examples.get_messages(fence)
 
 
 # =============================================================================

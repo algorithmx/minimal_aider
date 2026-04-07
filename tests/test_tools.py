@@ -29,11 +29,11 @@ class TestToolExecutor:
         
         # Mock tool call
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "test.py",
-            "search": "def old():\n    pass",
-            "replace": "def new():\n    return 42"
+            "old_str": "def old():\n    pass",
+            "new_str": "def new():\n    return 42"
         }
         
         # Execute
@@ -62,11 +62,11 @@ class TestToolExecutor:
         
         # Mock tool call with non-matching search
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "test.py",
-            "search": "def nonexistent():",
-            "replace": "def new():"
+            "old_str": "def nonexistent():",
+            "new_str": "def new():"
         }
         
         # Execute
@@ -305,22 +305,22 @@ class TestToolExecutor:
 
 
 class TestFileEditingTools:
-    """Tests for FILE_EDITING_TOOLS definitions."""
+    """Tests for get_file_editing_tools() definitions."""
     
     def test_tool_schemas_valid(self):
         """Test that all tool schemas are valid JSON schema."""
-        from aider.tools import FILE_EDITING_TOOLS
+        from aider.tools import get_file_editing_tools
         import jsonschema
         
-        for tool in FILE_EDITING_TOOLS:
+        for tool in get_file_editing_tools():
             # Should not raise
             jsonschema.Draft7Validator.check_schema(tool["input_schema"])
     
     def test_required_fields_present(self):
         """Test that all tools have required fields."""
-        from aider.tools import FILE_EDITING_TOOLS
+        from aider.tools import get_file_editing_tools
         
-        for tool in FILE_EDITING_TOOLS:
+        for tool in get_file_editing_tools():
             assert "name" in tool
             assert "description" in tool
             assert "input_schema" in tool
@@ -340,8 +340,8 @@ class TestConvertToolCalls:
         # Mock tool calls
         tool_call1 = Mock()
         tool_call1.id = "call_1"
-        tool_call1.name = "edit_file"
-        tool_call1.input = {"path": "test.py", "search": "old", "replace": "new"}
+        tool_call1.name = "str_replace"
+        tool_call1.input = {"path": "test.py", "old_str": "old", "new_str": "new"}
         
         tool_call2 = Mock()
         tool_call2.id = "call_2"
@@ -359,7 +359,7 @@ class TestConvertToolCalls:
         
         assert content[0]["type"] == "tool_use"
         assert content[0]["id"] == "call_1"
-        assert content[0]["name"] == "edit_file"
+        assert content[0]["name"] == "str_replace"
         
         assert content[1]["type"] == "tool_use"
         assert content[1]["id"] == "call_2"

@@ -9,7 +9,7 @@ from unittest.mock import Mock, MagicMock, patch
 import jsonschema
 
 from aider.tools import (
-    FILE_EDITING_TOOLS,
+    get_file_editing_tools,
     ToolExecutor,
     FileEdit,
     FileCreate,
@@ -27,13 +27,13 @@ class TestToolDefinitions:
         """Test that all tools have required schema fields."""
         required_fields = ["name", "description", "input_schema"]
         
-        for tool in FILE_EDITING_TOOLS:
+        for tool in get_file_editing_tools():
             for field in required_fields:
                 assert field in tool, f"Tool missing {field}"
 
     def test_tool_schemas_are_valid_jsonschema(self):
         """Test that all tool schemas are valid JSON Schema."""
-        for tool in FILE_EDITING_TOOLS:
+        for tool in get_file_editing_tools():
             try:
                 jsonschema.Draft7Validator.check_schema(tool["input_schema"])
             except jsonschema.SchemaError as e:
@@ -41,25 +41,25 @@ class TestToolDefinitions:
 
     def test_tool_input_schemas_are_objects(self):
         """Test that all tool input schemas are type object."""
-        for tool in FILE_EDITING_TOOLS:
+        for tool in get_file_editing_tools():
             assert tool["input_schema"]["type"] == "object"
             assert "properties" in tool["input_schema"]
             assert "required" in tool["input_schema"]
 
     def test_edit_file_tool_structure(self):
-        """Test edit_file tool specific structure."""
-        edit_tool = next(t for t in FILE_EDITING_TOOLS if t["name"] == "edit_file")
+        """Test str_replace tool specific structure."""
+        edit_tool = next(t for t in get_file_editing_tools() if t["name"] == "str_replace")
         
         assert "path" in edit_tool["input_schema"]["properties"]
-        assert "search" in edit_tool["input_schema"]["properties"]
-        assert "replace" in edit_tool["input_schema"]["properties"]
+        assert "old_str" in edit_tool["input_schema"]["properties"]
+        assert "new_str" in edit_tool["input_schema"]["properties"]
         assert "path" in edit_tool["input_schema"]["required"]
-        assert "search" in edit_tool["input_schema"]["required"]
-        assert "replace" in edit_tool["input_schema"]["required"]
+        assert "old_str" in edit_tool["input_schema"]["required"]
+        assert "new_str" in edit_tool["input_schema"]["required"]
 
     def test_create_file_tool_structure(self):
         """Test create_file tool specific structure."""
-        create_tool = next(t for t in FILE_EDITING_TOOLS if t["name"] == "create_file")
+        create_tool = next(t for t in get_file_editing_tools() if t["name"] == "create_file")
         
         assert "path" in create_tool["input_schema"]["properties"]
         assert "content" in create_tool["input_schema"]["properties"]
@@ -68,14 +68,14 @@ class TestToolDefinitions:
 
     def test_delete_file_tool_structure(self):
         """Test delete_file tool specific structure."""
-        delete_tool = next(t for t in FILE_EDITING_TOOLS if t["name"] == "delete_file")
+        delete_tool = next(t for t in get_file_editing_tools() if t["name"] == "delete_file")
         
         assert "path" in delete_tool["input_schema"]["properties"]
         assert "path" in delete_tool["input_schema"]["required"]
 
     def test_rename_file_tool_structure(self):
         """Test rename_file tool specific structure."""
-        rename_tool = next(t for t in FILE_EDITING_TOOLS if t["name"] == "rename_file")
+        rename_tool = next(t for t in get_file_editing_tools() if t["name"] == "rename_file")
         
         assert "old_path" in rename_tool["input_schema"]["properties"]
         assert "new_path" in rename_tool["input_schema"]["properties"]
@@ -96,11 +96,11 @@ class TestToolExecutorEditFile:
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "test.py",
-            "search": "def old():\n    pass",
-            "replace": "def new():\n    return 42"
+            "old_str": "def old():\n    pass",
+            "new_str": "def new():\n    return 42"
         }
         
         result = executor._execute_single_tool(tool_call)
@@ -115,11 +115,11 @@ class TestToolExecutorEditFile:
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "nonexistent.py",
-            "search": "old",
-            "replace": "new"
+            "old_str": "old",
+            "new_str": "new"
         }
         
         result = executor._execute_single_tool(tool_call)
@@ -137,11 +137,11 @@ class TestToolExecutorEditFile:
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "test.py",
-            "search": "def nonexistent():",
-            "replace": "def new():"
+            "old_str": "def nonexistent():",
+            "new_str": "def new():"
         }
         
         result = executor._execute_single_tool(tool_call)
@@ -159,11 +159,11 @@ class TestToolExecutorEditFile:
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "test.py",
-            "search": "",
-            "replace": "\ndef new():\n    pass\n"
+            "old_str": "",
+            "new_str": "\ndef new():\n    pass\n"
         }
         
         result = executor._execute_single_tool(tool_call)
@@ -192,11 +192,11 @@ def func3():
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "test.py",
-            "search": "def func2():\n    old_code()",
-            "replace": "def func2():\n    new_code()"
+            "old_str": "def func2():\n    old_code()",
+            "new_str": "def func2():\n    new_code()"
         }
         
         result = executor._execute_single_tool(tool_call)
@@ -217,11 +217,11 @@ def func3():
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "test.py",
-            "search": "    indented",
-            "replace": "    replaced"
+            "old_str": "    indented",
+            "new_str": "    replaced"
         }
         
         result = executor._execute_single_tool(tool_call)
@@ -491,15 +491,15 @@ class TestToolExecutorMultiple:
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_calls = [
-            Mock(name="tc1", id="call_1", name_="edit_file", input={
+            Mock(name="tc1", id="call_1", name_="str_replace", input={
                 "path": "test.py",
-                "search": "def old():\n    pass",
-                "replace": "def intermediate():\n    pass"
+                "old_str": "def old():\n    pass",
+                "new_str": "def intermediate():\n    pass"
             }),
-            Mock(name="tc2", id="call_2", name_="edit_file", input={
+            Mock(name="tc2", id="call_2", name_="str_replace", input={
                 "path": "test.py",
-                "search": "def intermediate():\n    pass",
-                "replace": "def final():\n    return 42"
+                "old_str": "def intermediate():\n    pass",
+                "new_str": "def final():\n    return 42"
             }),
         ]
         
@@ -529,10 +529,10 @@ class TestToolExecutorMultiple:
                 "path": "temp.py",
                 "content": "def temp():\n    pass\n"
             }),
-            Mock(id="call_2", name="edit_file", input={
+            Mock(id="call_2", name="str_replace", input={
                 "path": "temp.py",
-                "search": "def temp():\n    pass",
-                "replace": "def modified():\n    return 42"
+                "old_str": "def temp():\n    pass",
+                "new_str": "def modified():\n    return 42"
             }),
             Mock(id="call_3", name="delete_file", input={
                 "path": "temp.py"
@@ -553,8 +553,8 @@ class TestConvertToolCalls:
         """Test converting single tool call."""
         tool_call = Mock()
         tool_call.id = "call_1"
-        tool_call.name = "edit_file"
-        tool_call.input = {"path": "test.py", "search": "old", "replace": "new"}
+        tool_call.name = "str_replace"
+        tool_call.input = {"path": "test.py", "old_str": "old", "new_str": "new"}
         
         messages = convert_tool_calls_to_messages([tool_call])
         
@@ -567,7 +567,7 @@ class TestConvertToolCalls:
         """Test converting multiple tool calls."""
         tool_calls = [
             Mock(id="call_1", name="create_file", input={"path": "a.py", "content": ""}),
-            Mock(id="call_2", name="edit_file", input={"path": "b.py", "search": "", "replace": ""}),
+            Mock(id="call_2", name="str_replace", input={"path": "b.py", "old_str": "", "new_str": ""}),
             Mock(id="call_3", name="delete_file", input={"path": "c.py"}),
         ]
         
@@ -602,10 +602,10 @@ class TestToolExecutorErrors:
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "test.py"
-            # Missing "search" and "replace"
+            # Missing "old_str" and "new_str"
         }
         
         # Should handle gracefully (may error or use defaults)
@@ -620,11 +620,11 @@ class TestToolExecutorErrors:
         executor = ToolExecutor(io, bm, str(tmp_path))
         
         tool_call = Mock()
-        tool_call.name = "edit_file"
+        tool_call.name = "str_replace"
         tool_call.input = {
             "path": "/nonexistent/path/file.py",  # Invalid path
-            "search": "old",
-            "replace": "new"
+            "old_str": "old",
+            "new_str": "new"
         }
         
         result = executor._execute_single_tool(tool_call)
@@ -638,13 +638,13 @@ class TestDataClasses:
 
     def test_file_edit_to_dict(self):
         """Test FileEdit to_dict conversion."""
-        edit = FileEdit(path="test.py", search="old", replace="new")
+        edit = FileEdit(path="test.py", old_str="old", new_str="new")
         
         d = edit.to_dict()
         
         assert d["path"] == "test.py"
-        assert d["search"] == "old"
-        assert d["replace"] == "new"
+        assert d["old_str"] == "old"
+        assert d["new_str"] == "new"
 
     def test_file_create_to_dict(self):
         """Test FileCreate to_dict conversion."""

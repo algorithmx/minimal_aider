@@ -17,14 +17,18 @@ except ImportError:
     HAS_MCP = False
 
 from aider.exceptions import FileOperationError
-from aider.tools import get_file_editing_tools, ToolExecutor
+from aider.tools import get_file_editing_tools, get_all_tools, ToolExecutor
+from aider.bash_executor import BashExecutor
+from aider.ssh_executor import SSHExecutor, SSHConfig
 from aider.prompts import Prompts
 
 
 class ToolProcessor:
     """Dispatches tool calls from LLM responses to appropriate handlers."""
 
-    def __init__(self, file_manager, edit_applier, io, root, dry_run=False, tool_executor=None):
+    def __init__(self, file_manager, edit_applier, io, root, dry_run=False, tool_executor=None,
+                 bash_enabled=True, bash_auto_confirm=False, bash_timeout=60,
+                 ssh_enabled=False, ssh_config=None, ssh_auto_confirm=False):
         self.file_manager = file_manager
         self.edit_applier = edit_applier
         self.io = io
@@ -36,13 +40,28 @@ class ToolProcessor:
         self.max_tool_calls = 25
         self.prompts = Prompts.get()
         self._tool_executor = tool_executor
+        
+        # Bash tool configuration
+        self.bash_enabled = bash_enabled
+        self.bash_auto_confirm = bash_auto_confirm
+        self.bash_timeout = bash_timeout
+        self._bash_executor = None
+        
+        # SSH tool configuration
+        self.ssh_enabled = ssh_enabled
+        self.ssh_config = ssh_config
+        self.ssh_auto_confirm = ssh_auto_confirm
+        self._ssh_executor = None
 
     def get_tool_list(self):
-        """Get flattened list of all tools including MCP and file editing tools."""
+        """Get flattened list of all tools including MCP, file editing, bash, and ssh tools."""
         tool_list = []
 
-        # Add file editing tools
-        tool_list.extend(get_file_editing_tools())
+        # Add file editing tools and optionally bash/ssh_exec
+        tool_list.extend(get_all_tools(
+            include_bash=self.bash_enabled,
+            include_ssh_exec=self.ssh_enabled
+        ))
 
         # Add MCP tools
         if self.mcp_tools:
@@ -108,9 +127,21 @@ class ToolProcessor:
 
         tool_calls = tool_call_response.choices[0].message.tool_calls
 
-        # Separate file editing tools, read_file tools, and MCP tools
+        # Log tool calls being processed
+        tool_calls_data = []
+        for tc in tool_calls:
+            tool_calls_data.append({
+                "id": tc.id,
+                "name": tc.function.name if tc.function else None,
+                "arguments": tc.function.arguments if tc.function else None
+            })
+        self.io.log_debug("tool", "tool_call", tool_calls_data)
+
+        # Separate file editing tools, read_file tools, bash tools, ssh tools, and MCP tools
         file_editing_calls = []
         read_file_calls = []
+        bash_calls = []
+        ssh_calls = []
         mcp_calls = []
 
         file_tool_names = {'str_replace', 'create_file', 'delete_file', 'rename_file'}
@@ -120,6 +151,10 @@ class ToolProcessor:
                 read_file_calls.append(tc)
             elif tc.function and tc.function.name in file_tool_names:
                 file_editing_calls.append(tc)
+            elif tc.function and tc.function.name == 'bash':
+                bash_calls.append(tc)
+            elif tc.function and tc.function.name == 'ssh_exec':
+                ssh_calls.append(tc)
             else:
                 mcp_calls.append(tc)
 
@@ -169,11 +204,53 @@ class ToolProcessor:
 
             self.num_tool_calls += 1
 
-            # If there are also MCP calls, continue processing
+            # If there are also bash, ssh, or MCP calls, continue processing
+            if bash_calls:
+                remaining_calls = bash_calls + ssh_calls + mcp_calls
+                remaining_response = type('obj', (object,), {
+                    'choices': [type('obj', (object,), {
+                        'message': type('obj', (object,), {
+                            'tool_calls': remaining_calls,
+                            'to_dict': lambda: assistant_msg
+                        })()
+                    })()]
+                })()
+                return self.process_tool_calls(remaining_response, cur_messages, aider_edited_files)
+            
+            if ssh_calls:
+                return self._process_ssh_calls(ssh_calls, tool_call_response, cur_messages, aider_edited_files)
+            
             if mcp_calls:
                 return self._process_mcp_tool_calls(mcp_calls, tool_call_response, cur_messages)
 
             return True
+
+        # Process bash tools
+        if bash_calls and self.num_tool_calls < self.max_tool_calls and self.bash_enabled:
+            tool_results = self._process_bash_calls(bash_calls)
+
+            # Add assistant message with tool calls
+            assistant_msg = tool_call_response.choices[0].message.to_dict()
+            cur_messages.append(assistant_msg)
+
+            # Add tool results
+            for result in tool_results:
+                cur_messages.append(result)
+
+            self.num_tool_calls += 1
+
+            # If there are also ssh or MCP calls, continue processing
+            if ssh_calls:
+                return self._process_ssh_calls(ssh_calls, tool_call_response, cur_messages, aider_edited_files)
+            
+            if mcp_calls:
+                return self._process_mcp_tool_calls(mcp_calls, tool_call_response, cur_messages)
+
+            return True
+
+        # Process ssh_exec tools
+        if ssh_calls and self.num_tool_calls < self.max_tool_calls and self.ssh_enabled:
+            return self._process_ssh_calls(ssh_calls, tool_call_response, cur_messages, aider_edited_files)
 
         # Process MCP tools
         if mcp_calls:
@@ -222,6 +299,111 @@ class ToolProcessor:
                     }
                 ]
             })
+
+        # Log tool results
+        self.io.log_debug("tool", "tool_result", tool_results)
+
+        return tool_results
+
+    def _process_bash_calls(self, bash_calls):
+        """Process bash tool calls - execute shell commands."""
+        tool_results = []
+        
+        # Create bash executor if needed
+        if self._bash_executor is None:
+            self._bash_executor = BashExecutor(
+                self.io,
+                self.file_manager.root,
+                require_confirmation=not self.bash_auto_confirm
+            )
+
+        for tool_call in bash_calls:
+            args = json.loads(tool_call.function.arguments) if tool_call.function.arguments else {}
+            command = args.get("command", "")
+            timeout = args.get("timeout", self.bash_timeout)
+
+            # Execute the command
+            result = self._bash_executor.execute(command, timeout)
+
+            tool_results.append({
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tool_call.id,
+                        "content": result
+                    }
+                ]
+            })
+
+        # Log tool results
+        self.io.log_debug("tool", "tool_result", tool_results)
+
+        return tool_results
+
+    def _process_ssh_calls(self, ssh_calls, tool_call_response, cur_messages, aider_edited_files):
+        """Process ssh_exec tool calls - execute commands on remote hosts."""
+        if ssh_calls and self.num_tool_calls < self.max_tool_calls and self.ssh_enabled:
+            tool_results = self._process_ssh_exec_calls(ssh_calls)
+
+            # Add assistant message with tool calls
+            assistant_msg = tool_call_response.choices[0].message.to_dict()
+            cur_messages.append(assistant_msg)
+
+            # Add tool results
+            for result in tool_results:
+                cur_messages.append(result)
+
+            self.num_tool_calls += 1
+
+            return True
+        elif self.num_tool_calls >= self.max_tool_calls:
+            self.io.tool_warning(self.prompts.ui.only_n_tool_calls.format(max=self.max_tool_calls))
+            return False
+
+        return False
+
+    def _process_ssh_exec_calls(self, ssh_calls):
+        """Execute ssh_exec tool calls on remote hosts."""
+        tool_results = []
+
+        for tool_call in ssh_calls:
+            args = json.loads(tool_call.function.arguments) if tool_call.function.arguments else {}
+            host = args.get("host", "")
+            command = args.get("command", "")
+            user = args.get("user")
+            timeout = args.get("timeout", 60)
+
+            # Create config with defaults from CLI if available
+            config = SSHConfig(
+                host=host,
+                user=user or (self.ssh_config.user if self.ssh_config else None),
+                key_file=self.ssh_config.key_file if self.ssh_config else None,
+            )
+
+            # Create executor
+            executor = SSHExecutor(
+                self.io,
+                config,
+                require_confirmation=not self.ssh_auto_confirm
+            )
+
+            # Execute
+            result = executor.execute(command, timeout)
+
+            tool_results.append({
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tool_call.id,
+                        "content": result
+                    }
+                ]
+            })
+
+        # Log tool results
+        self.io.log_debug("tool", "tool_result", tool_results)
 
         return tool_results
 
@@ -311,7 +493,8 @@ class ToolProcessor:
                         tool_error = self.prompts.errors.tool_execution_error.format(
                             tool_name=tool_call.function.name, error=str(e)
                         )
-                        self.io.tool_warning(f"Executing {tool_call.function.name} failed: {e}")
+                        # Report tool execution failure
+                        self.io.tool_execution_failed(tool_call.function.name, str(e))
                         tool_responses.append(
                             {"role": "tool", "tool_call_id": tool_call.id, "content": tool_error}
                         )
@@ -319,6 +502,9 @@ class ToolProcessor:
                 connection_error = self.prompts.errors.mcp_connection_error.format(
                     server_name=server.name, error=str(e)
                 )
+                # Report MCP connection failure for all tools in this server
+                for tool_call in tool_calls_list:
+                    self.io.tool_execution_failed(tool_call.function.name, f"MCP connection error: {str(e)}")
                 self.io.tool_warning(connection_error)
                 for tool_call in tool_calls_list:
                     tool_responses.append(
@@ -341,6 +527,9 @@ class ToolProcessor:
             for server_results in all_results:
                 tool_responses.extend(server_results)
 
+        # Log MCP tool results
+        self.io.log_debug("tool", "tool_result", tool_responses)
+
         return tool_responses
 
     def apply_tool_calls(self, tool_calls):
@@ -356,19 +545,40 @@ class ToolProcessor:
         if not tool_calls:
             return set(), []
 
+        # Create bash executor if needed
+        if self._bash_executor is None:
+            self._bash_executor = BashExecutor(
+                self.io, 
+                self.file_manager.root,
+                require_confirmation=not self.bash_auto_confirm
+            )
+        
         # Use injected executor or create new
         executor = self._tool_executor or ToolExecutor(
-            self.io, self.edit_applier.backup_manager, self.file_manager.root
+            self.io, self.edit_applier.backup_manager, self.file_manager.root,
+            bash_executor=self._bash_executor
         )
 
         # Execute tools
         tool_results = executor.execute_tool_calls(tool_calls)
 
+        # Log file editing tool calls and results
+        file_edit_data = []
+        for tool_call in tool_calls:
+            if tool_call.function:
+                file_edit_data.append({
+                    "name": tool_call.function.name,
+                    "arguments": tool_call.function.arguments
+                })
+        if file_edit_data:
+            self.io.log_debug("tool", "tool_call", file_edit_data)
+            self.io.log_debug("tool", "tool_result", tool_results)
+
         # Collect edited files and show output
         edited = set()
         for tool_call in tool_calls:
             tool_name = tool_call.function.name
-            if tool_name in ('str_replace', 'edit_file', 'create_file', 'delete_file', 'rename_file'):
+            if tool_name in ('str_replace', 'create_file', 'delete_file', 'rename_file'):
                 tool_input = json.loads(tool_call.function.arguments) if tool_call.function.arguments else {}
                 path = tool_input.get('path') or tool_input.get('old_path')
                 if path:

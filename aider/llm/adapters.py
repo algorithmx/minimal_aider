@@ -351,13 +351,38 @@ def convert_tools(tools):
 
 
 def convert_tool_choice(tool_choice):
-    """Convert OpenAI-style tool_choice to Anthropic format."""
+    """Convert OpenAI-style tool_choice to Anthropic format.
+    
+    Also supports passing through Anthropic-native formats:
+    - {"type": "auto"} - Model decides (default)
+    - {"type": "any"} - Force at least one tool call
+    - {"type": "tool", "name": "..."} - Force specific tool
+    - {"type": "none"} - Disable tool calling
+    """
     if not tool_choice:
         return None
 
-    if tool_choice.get("type") == "function":
+    tool_type = tool_choice.get("type")
+    
+    # Handle Anthropic-native formats (pass through)
+    if tool_type in ("auto", "any", "none"):
+        return {"type": tool_type}
+    
+    if tool_type == "tool":
+        # Already in Anthropic format
+        name = tool_choice.get("name")
+        if name:
+            return {"type": "tool", "name": name}
+        return {"type": "any"}  # Fallback
+    
+    # Convert OpenAI format: {"type": "function", "function": {"name": "..."}}
+    if tool_type == "function":
         name = tool_choice.get("function", {}).get("name")
         if name:
             return {"type": "tool", "name": name}
+    
+    # Convert OpenAI's "required" to Anthropic's "any"
+    if tool_type == "required":
+        return {"type": "any"}
 
     return None

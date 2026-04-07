@@ -271,19 +271,15 @@ class Model(ModelSettings):
         return None
 
     def token_count(self, messages):
-        """Count tokens using Anthropic API or fallback."""
+        """Count tokens using local heuristic."""
         if isinstance(messages, list):
-            try:
-                system, anthropic_msgs = convert_messages(messages)
-                # Use injected client
-                return self._llm_client.count_tokens(self.name, anthropic_msgs, system)
-            except Exception:
-                # Fallback heuristic: ~4 chars per token
-                total = 0
-                for m in messages:
-                    c = m.get("content", "")
-                    total += len(c) if isinstance(c, str) else len(str(c))
-                return total // 4
+            total = 0
+            for m in messages:
+                c = m.get("content", "")
+                if c is None:
+                    continue
+                total += len(c) if isinstance(c, str) else len(str(c))
+            return total // 4
 
         if isinstance(messages, str):
             return len(messages) // 4

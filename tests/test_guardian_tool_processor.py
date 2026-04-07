@@ -304,28 +304,29 @@ class TestProcessToolCallsMixed:
 
 
 class TestGetToolListWithoutMcp:
-    """10. get_tool_list returns FILE_EDITING_TOOLS only when no MCP."""
+    """10. get_tool_list returns get_file_editing_tools() only when no MCP."""
 
     def test_get_tool_list_without_mcp(self, tmp_path):
-        from aider.tools import FILE_EDITING_TOOLS
+        from aider.tools import get_all_tools
 
         coder = _make_coder(tmp_path)
         coder.mcp_tools = None
 
         result = coder.get_tool_list()
 
-        # Should contain exactly FILE_EDITING_TOOLS
-        assert len(result) == len(FILE_EDITING_TOOLS)
+        # Should contain file editing tools + bash tool
+        expected_tools = get_all_tools(include_bash=True)
+        assert len(result) == len(expected_tools)
         result_names = [t["name"] for t in result]
-        expected_names = [t["name"] for t in FILE_EDITING_TOOLS]
+        expected_names = [t["name"] for t in expected_tools]
         assert result_names == expected_names
 
 
 class TestGetToolListWithMcp:
-    """11. get_tool_list returns FILE_EDITING_TOOLS + MCP tools."""
+    """11. get_tool_list returns get_file_editing_tools() + MCP tools."""
 
     def test_get_tool_list_with_mcp(self, tmp_path):
-        from aider.tools import FILE_EDITING_TOOLS
+        from aider.tools import get_all_tools
 
         coder = _make_coder(tmp_path)
         # MCP tools use OpenAI format: {"function": {"name": "..."}}
@@ -334,13 +335,14 @@ class TestGetToolListWithMcp:
 
         result = coder.get_tool_list()
 
-        expected_len = len(FILE_EDITING_TOOLS) + 1
+        expected_tools = get_all_tools(include_bash=True)
+        expected_len = len(expected_tools) + 1
         assert len(result) == expected_len
         # Last tool should be the MCP custom tool
         assert result[-1] == custom_tool
-        # All FILE_EDITING_TOOLS should be present (they have a top-level "name")
+        # All file editing and bash tools should be present (they have a top-level "name")
         file_tool_names = [t["name"] for t in result if "name" in t]
-        for t in FILE_EDITING_TOOLS:
+        for t in expected_tools:
             assert t["name"] in file_tool_names
         # The MCP tool should be retrievable from its nested format
         mcp_names = [

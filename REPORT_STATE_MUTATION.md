@@ -1,7 +1,8 @@
 # Report: Pervasive State Mutation and Temporal Coupling
 
-**Date:** 2025-04-05
-**Scope:** `aider/` package — focus on `coder.py`, `agentic_loop.py`, `stream_handler.py`, `tool_processor.py`, `edit_applier.py`, `slash_command_handler.py`
+**Date:** 2025-04-05  
+**Updated:** 2026-04-05 — verification pass, corrections, architecture proposal added  
+**Scope:** `aider/` package — focus on `coder.py`, `agentic_loop.py`, `stream_handler.py`, `tool_processor.py`, `edit_applier.py`, `slash_command_handler.py`  
 **Severity:** Critical — this is the most structurally significant issue in the codebase
 
 ---
@@ -136,7 +137,7 @@ Line 111:  self.file_manager.abs_fnames.add(abs_path)       # after new file cre
 This diagram shows which collaborators write to which shared state. An arrow from A to B means "A writes to B's state":
 
 ```
-                    ┌─────────────────────────┐
+                    ┌──────────────────────────┐
                     │        Coder             │
                     │  (shared mutable state)  │
                     │                          │
@@ -161,7 +162,7 @@ This diagram shows which collaborators write to which shared state. An arrow fro
                                │
                     ┌──────────┴───────────────┐
                     │      EditApplier         │──► file_manager.abs_fnames (1 write)
-                    └─────────────────────────┘
+                    └──────────────────────────┘
 ```
 
 The `Coder` object is the central mutable hub. Five different collaborators write to its fields or to objects it owns, with no coordination mechanism, no event system, and no explicit contracts about who owns what state.
@@ -257,6 +258,36 @@ def num_tool_calls(self, value):
 ```
 
 The `dry_run` setter **does not propagate** to `edit_applier` or `tool_processor`. If any code sets `coder.dry_run = True` after construction (e.g., a test, a slash command), the edit applier would still perform real writes. This is a latent bug caused by the state-sync pattern being applied inconsistently.
+
+---
+
+## 6.1 Verification Note: `dry_run` Bug Correction (2026-04-05)
+
+The original report states the missing sync is to `edit_applier.dry_run`. This is slightly imprecise: `EditApplier` **does not have a `dry_run` field at all** — its `__init__` takes only `(backup_manager, io, linter)`. The actual broken sync is to `tool_processor.dry_run`:
+
+```python
+# coder.py:299-301 — the setter
+@dry_run.setter
+def dry_run(self, value):
+    self._dry_run = value
+    # MISSING: self.tool_processor.dry_run = value
+```
+
+`ToolProcessor.__init__` receives `dry_run` as a constructor argument and stores it as `self.dry_run` (tool_processor.py:32). It is read at tool_processor.py:395:
+
+```python
+if edited and not self.dry_run:
+    self.edit_applier._lint_edited_files(edited)
+```
+
+So if `coder.dry_run = True` is set post-construction, linting still runs on edited files. Worse, any future code that checks `self.dry_run` in ToolProcessor to skip real writes would be silently bypassed. The fix is one line in the setter:
+
+```python
+@dry_run.setter
+def dry_run(self, value):
+    self._dry_run = value
+    self.tool_processor.dry_run = value  # ADD THIS
+```
 
 ---
 
@@ -510,3 +541,813 @@ The agentic loop's inner cycle has this exact required ordering. Each step depen
 ```
 
 **14 sequential steps**, each with implicit dependencies on the state set by prior steps. None of these dependencies are expressed in the type system or enforced by the code structure.
+
+---
+
+## Appendix C: Verification Pass (2026-04-05)
+
+### C.1 All Mutation Claims Confirmed
+
+Every mutation site listed in sections 3.1–3.5 was verified against the current source. Line numbers have drifted slightly due to code changes since the original report (e.g., the `finally:` block restructuring in `agentic_loop.py`), but all mutation patterns remain present and the counts are accurate.
+
+### C.2 Dead Field Verification
+
+All 13 fields listed as dead are confirmed dead. Additional notes:
+
+| Field | Status | Detail |
+|---|---|---|
+| `temperature` | **Dead with side-effect** | Initialized as `None`, passed to `model.send_completion()` in `stream_handler.py:41`. But `send_completion` already handles `None` by falling back to model defaults — so the field exists only to pass `None` through an extra hop. |
+| `num_cache_warming_pings` | **Dead** | Stored at init but never read anywhere. |
+| `total_cost`, `total_tokens_sent`, `total_tokens_received` | **Dead** | Initialized, copied in `Coder.create` from `from_coder`, but never updated during operation. They are vestigial accounting fields from the original aider codebase. |
+
+### C.3 `dry_run` Bug — Corrected Detail
+
+See section 6.1 above. The sync is missing to `tool_processor.dry_run`, not `edit_applier.dry_run` (which doesn't exist as a field).
+
+### C.4 Additional Finding: Coder as a God-Object Facade
+
+Beyond the mutation problem, `Coder` has **27 delegating methods** that simply forward to collaborators (lines ~400–600). These exist "for backward compatibility" but create a false sense that Coder has a coherent interface. In reality, callers could talk directly to `FileManager`, `MessageBuilder`, etc. The delegation layer adds no value — it's pure surface area that must be maintained in sync with collaborator APIs.
+
+### C.5 Additional Finding: Interface Contracts Encode the Bug
+
+The `IStreamHandler` and `IAgenticLoop` protocols in `interfaces.py` both take `coder: Any` as their first argument. This means the interfaces themselves enshrine the pattern of "receive the whole Coder object and do whatever you want to it." Any new implementation of `IStreamHandler` would be expected to mutate `coder.partial_response_content` etc. — the mutation pattern is baked into the contract.
+
+### C.6 Temporal Coupling Update
+
+The agentic loop was restructured to use `try/finally` for the capture step (steps 6-7 in Appendix B now run in a `finally` block at `agentic_loop.py:113-116`). This is an improvement — it ensures capture happens even on exceptions — but the temporal coupling between the `finally` block and subsequent code (`add_assistant_reply_to_cur_messages`) remains implicit.
+
+---
+
+# Part II: Architecture Proposal (2026-04-05)
+
+## 12. Strategy: Pragmatic, Phased Refactoring
+
+Attempting to fix all 34 mutation sites at once would be reckless. The codebase works — the goal is to make it *maintainable* without breaking it. We propose **three phases**, each independently shippable and testable, ordered by risk/reward.
+
+**Guiding principle:** Each phase must leave the system in a working state with all existing tests passing. No phase depends on a future phase to be correct.
+
+---
+
+## 13. Phase 1: Quick Wins (Low Risk, High Clarity)
+
+**Goal:** Remove noise, fix known bugs, reduce Coder's surface area by ~40%.
+
+### 13.1 Remove Dead Fields
+
+Delete all 13+ dead fields from `Coder.__init__`. This is pure deletion — no behavior change.
+
+Fields to remove:
+- `last_aider_commit_hash`
+- `num_malformed_responses`
+- `num_reflections`, `max_reflections`
+- `num_tool_calls_default`, `max_tool_calls_default`
+- `yield_stream`
+- `edit_format` (on the instance — keep the local in `create()`)
+- `cache_warming_thread`
+- `chat_language`
+- `num_cache_warming_pings` (store in init parameter list but don't assign to self)
+- `message_cost`
+
+For `temperature`: change StreamHandler to read `None` from model defaults directly, remove the field from Coder.
+
+For `total_cost`, `total_tokens_sent`, `total_tokens_received`, `message_tokens_sent`, `message_tokens_received`: remove if no UI displays them. If they're needed for future telemetry, keep but document as "reserved."
+
+**Estimated impact:** ~15 fewer lines of init code, 37% less mutable state on Coder.
+
+### 13.2 Fix the `dry_run` Setter Bug
+
+One-line fix:
+
+```python
+@dry_run.setter
+def dry_run(self, value):
+    self._dry_run = value
+    self.tool_processor.dry_run = value
+```
+
+### 13.3 Remove `num_exhausted_context_windows` Write-Only Counter
+
+`AgenticLoop` increments `coder.num_exhausted_context_windows` (agentic_loop.py:123) but nothing ever reads it. Delete the field and remove the increment.
+
+### 13.4 Phase 1 Test Strategy
+
+- Run full test suite after each deletion.
+- Grep for each removed field name across the entire codebase (including tests) before deletion.
+- Any test that references a dead field should be updated to remove the reference.
+
+---
+
+## 14. Phase 2: StreamHandler Returns Data (Medium Risk, Highest Structural Impact)
+
+**Goal:** Break the StreamHandler → Coder mutation chain. This eliminates 7 of 34 mutation sites and removes 3 mutable fields from Coder.
+
+### 14.1 Introduce `ResponseAccumulator`
+
+```python
+@dataclass
+class ResponseAccumulator:
+    """Accumulates streaming response content and tool calls.
+    
+    Owned by AgenticLoop.run(), passed to StreamHandler by reference.
+    Replaces Coder.partial_response_content, Coder.partial_response_tool_call,
+    and Coder.multi_response_content.
+    """
+    content: str = ""
+    tool_call_chunks: list = field(default_factory=list)
+    multi_content: str = ""
+    
+    def reset_for_send(self):
+        """Reset accumulators before a new send cycle."""
+        self.content = ""
+        self.tool_call_chunks = []
+        self.multi_content = ""
+    
+    def capture_final(self):
+        """Capture final content after send completes."""
+        self.content = self.multi_content if self.multi_content else self.content
+    
+    def reset_multi(self):
+        """Reset multi-response accumulator after capture."""
+        self.multi_content = ""
+```
+
+### 14.2 Changed Signatures
+
+**StreamHandler** stops receiving `coder`. Instead receives only what it needs:
+
+```python
+class StreamHandler:
+    def send(self, accumulator, messages, model, functions, stream, temperature, tool_list):
+        """Send messages to LLM and stream response."""
+        accumulator.reset_for_send()
+        # ... use model.send_completion() directly ...
+        if stream:
+            yield from self.show_send_output_stream(accumulator, completion)
+        else:
+            self.show_send_output(accumulator, completion)
+
+    def show_send_output_stream(self, accumulator, completion):
+        for chunk in completion:
+            if chunk.choices:
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    accumulator.multi_content += delta.content
+                    accumulator.content = accumulator.multi_content
+                    print(delta.content, end="", flush=True)
+                if delta.tool_calls:
+                    accumulator.tool_call_chunks.append(chunk)
+                if chunk.choices[0].finish_reason:
+                    print()
+                    return
+            yield chunk
+```
+
+**AgenticLoop** creates `ResponseAccumulator` locally and passes it:
+
+```python
+def run(self, coder, inp):
+    coder.cur_messages += [{"role": "user", "content": inp}]
+    acc = ResponseAccumulator()
+    
+    while True:
+        # ... format messages, check tokens ...
+        acc.reset_for_send()
+        
+        try:
+            yield from self._send_with_retries(coder, messages, acc)
+        finally:
+            acc.capture_final()
+            acc.reset_multi()
+        
+        coder.cur_messages += [dict(role="assistant", content=acc.content or "")]
+        
+        tool_call_response = build_tool_call_from_chunks(acc.tool_call_chunks)
+        # ... rest of loop ...
+```
+
+### 14.3 Backward Compatibility Bridge
+
+During the transition, keep `coder.partial_response_content` as a simple field that `AgenticLoop` sets from the accumulator at the end of `run()`, for any code outside the loop that reads it (e.g., `coder.run()` returns `self.partial_response_content`). This field becomes a read-only output — no longer written by StreamHandler.
+
+### 14.4 IStreamHandler Interface Update
+
+```python
+@runtime_checkable
+class IStreamHandler(Protocol):
+    def send(self, accumulator: Any, messages: List[Dict], model: Any,
+             functions: Any, stream: bool, temperature: Any, tool_list: List) -> Any:
+        ...
+```
+
+This removes `coder: Any` from the protocol — the single most important change, because it means new StreamHandler implementations **cannot** access Coder state at all.
+
+### 14.5 Phase 2 Test Strategy
+
+- Create `ResponseAccumulator` with unit tests first.
+- Modify StreamHandler with new signature, update tests.
+- Modify AgenticLoop to use accumulator, update integration tests.
+- Remove the 3 streaming fields from Coder last.
+
+---
+
+## 15. Phase 3: ToolProcessor Returns Results (Medium Risk, Second-Highest Impact)
+
+**Goal:** Break the ToolProcessor → caller mutation chain. This eliminates 9 in-place mutation sites.
+
+### 15.1 Introduce `ToolResult`
+
+```python
+@dataclass
+class ToolResult:
+    """Result of processing tool calls. Returned instead of mutating caller collections."""
+    new_messages: list  # Messages to append to cur_messages
+    edited_files: set   # Files that were edited
+    had_tool_calls: bool
+```
+
+### 15.2 Changed Signature
+
+```python
+class ToolProcessor:
+    def process_tool_calls(self, tool_call_response) -> ToolResult:
+        """Process tool calls. Returns results instead of mutating caller state."""
+        new_messages = []
+        edited = set()
+        
+        # ... existing logic, but append to local new_messages ...
+        
+        return ToolResult(new_messages, edited, True)
+```
+
+### 15.3 Caller-Side Change (AgenticLoop)
+
+```python
+# Before (invisible mutation):
+elif coder.process_tool_calls(tool_call_response):
+    continue
+
+# After (explicit data flow):
+else:
+    result = coder.process_tool_calls(tool_call_response)
+    if result.had_tool_calls:
+        coder.cur_messages.extend(result.new_messages)
+        coder.aider_edited_files.update(result.edited_files)
+        continue
+```
+
+The mutation still happens but is now **visible at the call site**. The caller decides what to do with the results.
+
+### 15.4 Coder's Delegation Update
+
+```python
+def process_tool_calls(self, tool_call_response) -> ToolResult:
+    """Process tool calls via ToolProcessor. Returns ToolResult."""
+    return self.tool_processor.process_tool_calls(tool_call_response)
+```
+
+No more passing `self.cur_messages` and `self.aider_edited_files` by reference.
+
+### 15.5 IToolProcessor Interface Update
+
+```python
+@runtime_checkable
+class IToolProcessor(Protocol):
+    def process_tool_calls(self, tool_call_response: Any) -> Any:
+        """Process tool calls. Returns ToolResult."""
+        ...
+```
+
+### 15.6 Phase 3 Test Strategy
+
+- Add `ToolResult` dataclass.
+- Change `ToolProcessor.process_tool_calls` return type, update all internal append/update calls to use local lists.
+- Update `AgenticLoop` to handle `ToolResult`.
+- Update `Coder.process_tool_calls` delegation.
+- Run full test suite.
+
+---
+
+## 16. Deferred Work (Not in Scope)
+
+These items from the original recommendations are **not addressed** in this proposal. They are valid improvements but carry higher risk or lower return:
+
+| Item | Why Deferred |
+|---|---|
+| AgenticLoop returns `LoopResult` | Requires changing the generator/yield protocol, touches `Coder.run()`, `run_stream()`, and all callers. The AgenticLoop still mutates `coder.cur_messages` — fixing this requires rethinking the message ownership model entirely. |
+| FileManager mutation methods (`add_to_context`, `remove_from_context`) | The direct mutations in SlashCommandHandler and ToolProcessor are contained (4 sites total) and straightforward. Adding methods is cleaner but low priority. |
+| Full event-driven architecture | Would solve the problem completely but is an order-of-magnitude larger change incompatible with incremental delivery. |
+| Remove Coder facade delegations | The 27 forwarding methods are annoying but harmless. Removing them requires updating all callers and tests. Low priority. |
+
+---
+
+## 17. Summary: Expected Outcome
+
+| Metric | Before | After Phase 1 | After Phase 2 | After Phase 3 |
+|---|---|---|---|---|
+| Mutable fields on Coder | 35 | ~20 | ~17 | ~17 |
+| Dead fields | 13 | 0 | 0 | 0 |
+| External mutation sites | 34 | ~31 | ~24 | ~15 |
+| Collaborators receiving `coder` object | 5 | 5 | 4 (StreamHandler freed) | 4 |
+| Known bugs | 1 (dry_run) | 0 | 0 | 0 |
+
+The most dangerous mutations (StreamHandler's 7 blind writes, ToolProcessor's 9 invisible mutations) are eliminated. The remaining mutations are in AgenticLoop, which is the natural owner of the conversation loop — those are acceptable technical debt for now.
+
+---
+
+## 18. Implementation Order and Dependencies
+
+```
+Phase 1 ──── no dependencies ────────────────────► ship independently
+Phase 2 ──── depends on Phase 1 (dead fields gone) ► ship after Phase 1
+Phase 3 ──── independent of Phase 2 ─────────────► ship after Phase 1, parallel with Phase 2
+```
+
+Phase 1 should be done first because it removes noise that makes Phase 2 and 3 harder to reason about. Phases 2 and 3 are independent of each other and can be done in either order or in parallel.
+
+---
+---
+
+# Part III: Multi-Agent Architecture Analysis (2026-04-05)
+
+## 19. Why Multi-Agent Is Blocked
+
+The current architecture cannot support multiple agents because `Coder` conflates **three fundamentally distinct concerns** into a single object:
+
+| Concern | What it is | Lifetime | Shared across agents? |
+|---|---|---|---|
+| **Session** | Workspace context: files, IO, root dir, MCP servers, backup | Entire user session | **Yes** — all agents work on the same files |
+| **Agent** | Model + system prompt + tools + conversation history | Per-agent | **No** — each agent has its own model, prompt, and memory |
+| **Turn** | Streaming buffers, retry state, tool call counter | Single LLM roundtrip | **No** — ephemeral, discarded after each send/receive cycle |
+
+Today, `Coder` is all three at once. Creating a second agent means creating a second `Coder`, which duplicates the entire Session (FileManager, IO, BackupManager, MCP connections) and requires manual synchronization of file state between the two instances. This is the fundamental blocker.
+
+---
+
+## 20. Data Ownership: Where Every Field Should Live
+
+### 20.1 Session-Level (shared, long-lived)
+
+These are currently on `Coder` or its collaborators but belong to a shared session:
+
+| Current location | Field / Object | Why session-level |
+|---|---|---|
+| `Coder.file_manager` → `FileManager` | `abs_fnames`, `abs_read_only_fnames`, `allowed_fnames`, `root` | All agents read/write the same workspace files |
+| `Coder.io` | `InputOutput` instance | One terminal, one user |
+| `Coder.mcp_servers` | MCP server connections | Shared infrastructure, expensive to duplicate |
+| `Coder.tool_processor.edit_applier.backup_manager` | `BackupManager` | One backup set per workspace |
+| `Coder.tool_processor.edit_applier.linter` | `Linter` | Linting is per-file, not per-agent |
+
+### 20.2 Agent-Level (per-agent, lives across turns)
+
+| Current location | Field | Why agent-level |
+|---|---|---|
+| `Coder.main_model` | LLM model config | Different agents may use different models |
+| `Coder.cur_messages` | Current conversation | Each agent has its own dialogue |
+| `Coder.done_messages` | Completed conversation history | Each agent's memory |
+| `Coder.stream` | Whether to stream | Model-specific preference |
+| `Coder.add_cache_headers` | Cache control | Model-specific |
+| `Coder.verbose` | Debug verbosity | Could be per-agent |
+| `Coder.aider_edited_files` | Files edited in current turn | Tracking per-agent changes |
+| `Coder.functions` | JSON schema functions | Per-agent tool definitions |
+
+### 20.3 Turn-Level (ephemeral, per LLM roundtrip)
+
+| Current location | Field | Why turn-level |
+|---|---|---|
+| `Coder.partial_response_content` | Accumulated LLM text | Reset every `send()` call |
+| `Coder.partial_response_tool_call` | Accumulated tool call chunks | Reset every `send()` call |
+| `Coder.multi_response_content` | Multi-turn accumulator | Reset every loop iteration |
+| `ToolProcessor.num_tool_calls` | Tool call counter | Reset after each agentic loop run |
+
+### 20.4 What `AgenticLoop.run()` Actually Needs from `Coder`
+
+Tracing every `coder.X` access in `agentic_loop.py`:
+
+**Reads (could be passed as parameters or via an interface):**
+- `coder.main_model` — for `supports_assistant_prefill`, model info
+- `coder.verbose` — for debug output
+- `coder.stream` — (indirectly, via `coder.send()`)
+- `coder.format_messages()` — delegates to MessageBuilder
+- `coder.check_tokens()` — delegates to model
+- `coder.send()` — delegates to StreamHandler
+- `coder.get_multi_response_content_in_progress()` — reads `multi_response_content`
+- `coder.show_exhausted_error()` — IO helper
+- `coder.add_assistant_reply_to_cur_messages()` — appends to `cur_messages`
+- `coder.process_tool_calls()` — delegates to ToolProcessor
+- `coder.partial_response_content` — read after send
+- `coder.partial_response_tool_call` — read after send
+
+**Writes (the mutation problem):**
+- `coder.cur_messages` — append user msg, interrupt msg, "go ahead" msg
+- `coder.multi_response_content` — reset and accumulate
+- `coder.partial_response_content` — capture final
+- `coder.num_tool_calls` — reset counter
+
+Every write targets either Agent-level state (messages) or Turn-level state (streaming buffers). None targets Session-level state. This confirms the separation is clean.
+
+---
+
+## 21. Proposed Architecture: Session / Agent / Turn
+
+### 21.1 `Session` — The Shared Workspace
+
+```python
+class Session:
+    """Shared workspace context. One per user session. Multiple agents share this."""
+    
+    def __init__(self, io, root, mcp_servers=None):
+        self.io = io
+        self.file_manager = FileManager(root, io)
+        self.backup_manager = BackupManager()
+        self.linter = Linter(io=io)
+        self.mcp_servers = mcp_servers or []
+        self.mcp_tools = None  # initialized lazily
+    
+    def initialize_mcp(self):
+        """Initialize MCP connections once, shared by all agents."""
+        ...
+```
+
+`Session` owns everything that is per-workspace: file tracking, IO, backup, linting, MCP connections. It does not know about models, conversations, or streaming.
+
+### 21.2 `Agent` — One LLM Persona
+
+```python
+class Agent:
+    """One LLM agent with its own model, conversation, and tool access.
+    
+    Multiple Agents can share a single Session.
+    """
+    
+    def __init__(self, session: Session, model, name="default",
+                 system_prompt=None, tools=None):
+        self.session = session
+        self.model = model
+        self.name = name
+        self.system_prompt = system_prompt
+        
+        # Per-agent conversation state
+        self.cur_messages = []
+        self.done_messages = []
+        self.edited_files = set()
+        
+        # Per-agent config
+        self.stream = model.streaming
+        self.add_cache_headers = False
+        self.verbose = False
+        self.dry_run = False
+        
+        # Collaborators — use session's shared services
+        self.message_builder = MessageBuilder(session.file_manager)
+        self.edit_applier = EditApplier(session.backup_manager, session.io, session.linter)
+        self.tool_processor = ToolProcessor(
+            file_manager=session.file_manager,
+            edit_applier=self.edit_applier,
+            io=session.io,
+            root=session.file_manager.root,
+            dry_run=self.dry_run,
+        )
+        self.stream_handler = StreamHandler(session.io)
+```
+
+`Agent` owns its conversation and model config. It references the shared `Session` for file and IO operations. Two agents with different models share the same `FileManager` — when one agent reads a file into context, the other can see it was added.
+
+### 21.3 `TurnState` — Ephemeral Per-Roundtrip Data
+
+```python
+@dataclass
+class TurnState:
+    """Ephemeral state for one LLM send/receive cycle. Created and discarded each turn."""
+    content: str = ""
+    tool_call_chunks: list = field(default_factory=list)
+    multi_content: str = ""
+    
+    def reset(self):
+        self.content = ""
+        self.tool_call_chunks = []
+        self.multi_content = ""
+    
+    def capture_final(self):
+        self.content = self.multi_content if self.multi_content else self.content
+        self.multi_content = ""
+```
+
+This replaces the three streaming fields currently on `Coder`. It is created locally in `AgenticLoop.run()`, passed to `StreamHandler`, and never stored on any long-lived object.
+
+### 21.4 How They Compose
+
+```
+┌─────────────────────────────────────────────┐
+│                  Session                     │
+│  FileManager, IO, BackupManager, MCP, Linter │
+│                                              │
+│   ┌──────────────┐   ┌──────────────┐       │
+│   │   Agent A     │   │   Agent B     │      │
+│   │  claude-opus  │   │  claude-haiku │      │
+│   │  cur_messages │   │  cur_messages │      │
+│   │  done_messages│   │  done_messages│      │
+│   │  tools=[edit] │   │  tools=[read] │      │
+│   └──────┬───────┘   └──────┬───────┘       │
+│          │                   │                │
+│   ┌──────▼───────┐   ┌──────▼───────┐       │
+│   │  TurnState   │   │  TurnState   │       │
+│   │  (ephemeral) │   │  (ephemeral) │       │
+│   └──────────────┘   └──────────────┘       │
+└─────────────────────────────────────────────┘
+```
+
+**Key property:** Agent A and Agent B share the same `session.file_manager`. When Agent A's ToolProcessor adds a file to `abs_fnames`, Agent B sees it immediately. No synchronization needed — it's the same object.
+
+### 21.5 `AgenticLoop.run()` Signature Change
+
+The loop currently takes `coder` (= everything). In the new design:
+
+```python
+class AgenticLoop:
+    def run(self, agent: Agent, inp: str):
+        """Run one agentic interaction.
+        
+        agent: provides model, messages, tool_processor, message_builder
+        agent.session: provides io, file_manager
+        TurnState: created locally, passed to StreamHandler
+        """
+        agent.cur_messages.append({"role": "user", "content": inp})
+        turn = TurnState()
+        
+        while True:
+            chunks = agent.format_messages()
+            messages = chunks.all_messages()
+            
+            turn.reset()
+            yield from agent.send(messages, turn)  # StreamHandler writes to turn, not agent
+            turn.capture_final()
+            
+            agent.cur_messages.append({"role": "assistant", "content": turn.content})
+            
+            tool_response = build_tool_call_from_chunks(turn.tool_call_chunks)
+            result = agent.tool_processor.process_tool_calls(tool_response)
+            if result.had_tool_calls:
+                agent.cur_messages.extend(result.new_messages)
+                agent.edited_files.update(result.edited_files)
+                continue
+            break
+```
+
+Notice: **no `coder` parameter at all.** The loop operates on an `Agent` (which has its own messages and model) and creates `TurnState` locally (no streaming fields on any persistent object).
+
+---
+
+## 22. Migration Path: Coder → Session + Agent
+
+This migration can be done incrementally without breaking existing callers.
+
+### 22.1 Step 1: Extract `Session` from `di.py` (no behavior change)
+
+Today `di.create_coder()` creates `FileManager`, `BackupManager`, `Linter`, etc. inline. Factor those into a `Session` object. `Coder.__init__` receives a `Session` instead of individual services.
+
+```python
+# di.py — before
+def create_coder(...):
+    file_manager = FileManager(root, io)
+    backup_manager = BackupManager()
+    linter = Linter(io=io)
+    ...
+
+# di.py — after
+def create_session(io, root, mcp_servers=None):
+    return Session(io=io, root=root, mcp_servers=mcp_servers)
+
+def create_coder(session, main_model, **kwargs):
+    # All collaborators now pull from session
+    message_builder = MessageBuilder(session.file_manager)
+    edit_applier = EditApplier(session.backup_manager, session.io, session.linter)
+    ...
+```
+
+`Coder` still exists and works exactly as before. The only change is that `Session` is now a named object that `Coder` stores as `self.session` instead of holding the services directly.
+
+### 22.2 Step 2: Make `Coder` Delegate to `Session` for Shared State
+
+Replace `self.file_manager` properties on `Coder` with `self.session.file_manager`. The existing property delegations (`abs_fnames`, `root`, etc.) now go through `self.session`. This is a pure refactor — no external behavior change.
+
+### 22.3 Step 3: Introduce `Agent` as a Thin Wrapper (alongside `Coder`)
+
+Create `Agent` class with the interface shown in 21.2. Initially, `Coder` can be reimplemented as a thin facade:
+
+```python
+class Coder:
+    """Backward-compatible facade. Delegates to Session + Agent internally."""
+    
+    def __init__(self, session, agent, slash_command_handler, agentic_loop):
+        self.session = session
+        self.agent = agent
+        self.slash_command_handler = slash_command_handler
+        self.agentic_loop = agentic_loop
+    
+    @property
+    def cur_messages(self):
+        return self.agent.cur_messages
+    
+    def send_message(self, inp):
+        yield from self.agentic_loop.run(self.agent, inp)
+    
+    # ... remaining delegations ...
+```
+
+At this point, `main.py` still creates a `Coder`, but internally there's a `Session` and an `Agent`. The multi-agent capability is unlocked: creating a second agent is just `Agent(session, different_model)`.
+
+### 22.4 Step 4: Multi-Agent Orchestration
+
+With `Session` + `Agent` separated, a multi-agent controller becomes trivial:
+
+```python
+class MultiAgentController:
+    def __init__(self, session):
+        self.session = session
+        self.agents = {}
+    
+    def add_agent(self, name, model, system_prompt=None):
+        self.agents[name] = Agent(self.session, model, name, system_prompt)
+    
+    def run(self, agent_name, inp):
+        agent = self.agents[agent_name]
+        yield from AgenticLoop(...).run(agent, inp)
+    
+    def handoff(self, from_agent, to_agent, summary):
+        """Pass context from one agent to another."""
+        self.agents[to_agent].cur_messages.append({
+            "role": "user", "content": summary
+        })
+```
+
+### 22.5 What Changes Per Step
+
+| Step | Files touched | Risk | Tests broken |
+|---|---|---|---|
+| 1. Extract Session | `di.py`, `coder.py` | Low — pure extraction | 0 (if properties delegated) |
+| 2. Delegate through Session | `coder.py` | Low — property rewiring | Some tests referencing `coder.file_manager` directly |
+| 3. Introduce Agent | New `agent.py`, `coder.py`, `agentic_loop.py` | Medium — new class, loop signature change | Tests mocking `coder` in loop |
+| 4. Multi-agent controller | New file | Low — additive | 0 |
+
+---
+
+## 23. Relationship to Phases 2 and 3
+
+The Phase 2 (`ResponseAccumulator`) and Phase 3 (`ToolResult`) proposals from Part II are **subsumed** by this design:
+
+- **Phase 2** → becomes `TurnState`. Same concept (streaming buffers extracted from Coder), but now with a clear name and lifetime: one per LLM roundtrip, owned by the loop.
+- **Phase 3** → the `ToolResult` return type is unchanged. `ToolProcessor.process_tool_calls()` returns a `ToolResult` instead of mutating caller collections. The `Agent` (not `Coder`) is the caller that integrates the results.
+
+Phases 2 and 3 can be done either before or during the Session/Agent extraction. If done before, the code is already cleaner when the split happens. If done during, they're part of the same refactoring wave.
+
+---
+
+## 24. What This Does NOT Solve
+
+| Problem | Status |
+|---|---|
+| AgenticLoop still mutates `agent.cur_messages` | **Remains.** The loop is the natural owner of conversation flow. Making it return a `LoopResult` is possible but low priority. |
+| ToolProcessor mutates `file_manager.abs_fnames` | **Remains.** This is correct behavior — tools should add files to context. The mutation goes through the shared `Session.file_manager`, which is the right place. |
+| 27 facade methods on Coder | **Gradually removed** as callers migrate to `Agent` + `Session` directly. |
+| Property setter sync bugs (like `dry_run`) | **Eliminated** — `Agent` owns `dry_run` and passes it to its own `ToolProcessor` at construction. No cross-object sync needed. |
+
+---
+---
+
+# Part IV: Context Management in the Agentic Loop (2026-04-05)
+
+## 25. How the LLM Context Window Is Assembled
+
+Every iteration of the agentic loop calls `coder.format_messages()`, which delegates to `MessageBuilder.format_messages()`. This rebuilds the **entire** message payload from scratch each time. The assembly order is:
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│ 1. system          System prompt (tool descriptions, workflow)  │
+│ 2. examples         (empty in current codebase)                 │
+│ 3. readonly_files   Read-only file contents (always present)    │
+│ 4. repo             (empty — no git integration)                │
+│ 5. done             done_messages (completed conversation arcs) │
+│ 6. chat_files       Available + active file listing             │
+│ 7. cur              cur_messages (current conversation)         │
+│ 8. reminder         (empty in current codebase)                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+The **critical insight** is that `chat_files` (slot 6) is rebuilt every iteration from live `FileManager` state. So when a `read_file` tool call adds a file to `file_manager.abs_fnames`, the *next* loop iteration's `format_messages()` will include that file in the `chat_files` listing. The file content itself is delivered via tool results in `cur_messages` (slot 7), but the file's *presence* in context is reflected in `chat_files`.
+
+---
+
+## 26. The Two Kinds of File Context
+
+There are **two separate mechanisms** for getting file content into the LLM's context, which creates confusion:
+
+### 26.1 Static File Context (MessageBuilder)
+
+`MessageBuilder.get_chat_files_messages()` builds a message listing:
+- **allowed_fnames** — files available to read (from CLI `--file` args)
+- **abs_fnames** — files currently in active context (already read)
+- The actual content of `abs_fnames` files is **not** included here in the current implementation
+
+`MessageBuilder.get_readonly_files_messages()` adds actual file content for read-only files.
+
+### 26.2 Dynamic File Context (Tool Results in cur_messages)
+
+When the LLM calls `read_file`, the tool result containing the file content is appended to `cur_messages`. This content stays in `cur_messages` for all subsequent loop iterations. The file is also added to `file_manager.abs_fnames`, so the next `format_messages()` reflects it in the `chat_files` listing.
+
+**The duplication problem:** After a `read_file`, the file appears in two places:
+1. Listed as "active" in `chat_files` (slot 6)
+2. Full content in a tool result message in `cur` (slot 7)
+
+This is intentional — the listing tells the LLM "you've already read this file," while the content is the actual data. But it means file context grows monotonically: there is no mechanism to drop file content from `cur_messages` once read.
+
+---
+
+## 27. Context Growth During One Agentic Loop Run
+
+Here is the exact sequence of context mutations during one `AgenticLoop.run()` call:
+
+```
+ENTRY: run(coder, "fix the bug in foo.py")
+
+Iteration 1:
+  ├─ cur_messages = [user: "fix the bug in foo.py"]
+  ├─ format_messages() → system + files_listing + [user msg]
+  ├─ send() → LLM responds with read_file("foo.py") tool call
+  ├─ add_assistant_reply_to_cur_messages()
+  │   └─ cur_messages = [user, assistant: "I'll read foo.py"]
+  ├─ process_tool_calls():
+  │   ├─ file_manager.abs_fnames.add("foo.py")    ← FILE CONTEXT GROWS
+  │   ├─ cur_messages.append(assistant_tool_use)   ← TOOL CALL MSG
+  │   └─ cur_messages.append(tool_result: <content of foo.py>)  ← FILE CONTENT IN MESSAGES
+  └─ continue (had tool calls)
+
+Iteration 2:
+  ├─ cur_messages = [user, asst, asst_tool_use, tool_result(foo.py)]
+  ├─ format_messages() → system + files_listing(foo.py active) + cur_messages
+  │   Note: foo.py now listed as "active" in chat_files AND its content in cur
+  ├─ send() → LLM responds with str_replace() to edit foo.py
+  ├─ add_assistant_reply_to_cur_messages()
+  ├─ process_tool_calls():
+  │   ├─ apply_tool_calls() → edits foo.py on disk
+  │   ├─ cur_messages.append(assistant_tool_use)
+  │   └─ cur_messages.append(tool_result: "success")
+  └─ continue (had tool calls)
+
+Iteration 3:
+  ├─ cur_messages = [user, asst, tool_use, tool_result(foo.py), asst, tool_use, tool_result(ok)]
+  ├─ format_messages() → system + files_listing + all 6 cur_messages
+  ├─ send() → LLM responds with text "I've fixed the bug"
+  ├─ add_assistant_reply_to_cur_messages()
+  ├─ no tool calls → break
+
+EXIT: cur_messages has 7 messages, file_manager has foo.py in abs_fnames
+```
+
+**Key observation:** `cur_messages` grew from 1 to 7 messages across 3 iterations. The file content of `foo.py` is permanently in message history. There is no compaction, summarization, or eviction.
+
+---
+
+## 28. The `move_back_cur_messages` Dead Code Problem
+
+`Coder.move_back_cur_messages()` exists and is designed to archive `cur_messages` into `done_messages` after a completed interaction. However, **it is never called anywhere in the codebase.** This means:
+
+- `cur_messages` grows unbounded across the interactive session
+- `done_messages` stays at whatever it was initialized to (empty, or restored from history)
+- The `done` slot in `ChatChunks` is only populated if `done_messages` was provided at construction
+
+In the original aider codebase, `move_back_cur_messages` was called after each `send_message` cycle to move the completed exchange into `done_messages`, freeing `cur_messages` for the next interaction. This call was lost during the decomposition. The practical effect is that **every user interaction accumulates into one growing `cur_messages` list**, and every subsequent LLM call sends the entire conversation history.
+
+---
+
+## 29. Context Management Problems for Multi-Agent
+
+### 29.1 No Context Isolation Between Turns
+
+Since `move_back_cur_messages` is never called, Agent A's first interaction bleeds into Agent A's second interaction. In a multi-agent scenario, if agents take turns operating, each agent's `cur_messages` would grow with all its past tool calls and file reads — eating the context window.
+
+### 29.2 No Shared File Content View
+
+When Agent A reads `foo.py` via `read_file`, the content lands in Agent A's `cur_messages`. Agent B has no access to it — even though both share the same `FileManager` and `foo.py` is in `abs_fnames`. Agent B would have to call `read_file` again, duplicating the content in the overall token budget.
+
+### 29.3 Stale Content After Edits
+
+After Agent A edits `foo.py` via `str_replace`, the **old** content of `foo.py` from the earlier `read_file` result is still in `cur_messages`. The LLM sees both the old content (in a tool result) and somehow needs to understand the file has changed. There is no mechanism to refresh or invalidate stale tool results.
+
+### 29.4 No Context Window Pressure Management
+
+The only "safety valve" is `check_tokens()` which warns the user and asks whether to proceed. There is no automatic eviction, truncation, or summarization. For multi-agent workflows where agents chain long tool-call sequences, this will hit limits fast.
+
+---
+
+## 30. What a Multi-Agent Context Manager Would Need
+
+For the Session / Agent / Turn architecture to support multi-agent properly, context management must be explicit:
+
+| Capability | Current status | Needed |
+|---|---|---|
+| **Turn archival** | `move_back_cur_messages` exists but is dead | Must be called after each agentic loop run to keep `cur_messages` bounded |
+| **File content sharing** | Each agent reads files independently into its own `cur_messages` | Shared "file snapshot" in Session that all agents reference, or include active file content in the `chat_files` slot |
+| **Content invalidation** | None — stale content stays forever in message history | After an edit, mark/remove the old tool result or re-read the file |
+| **Context compaction** | None | Summarize old tool result messages when approaching token limits |
+| **Per-agent context budget** | Global `check_tokens` only | Each agent tracks its own token usage against limits |
+| **Handoff context** | Not implemented | When Agent A hands off to Agent B, pass a summary of what was done, not the raw message history |

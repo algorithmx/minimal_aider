@@ -1,5 +1,5 @@
 """
-Anthropic SDK Tools for structured file editing.
+Anthropic SDK Tools for structured file editing and bash execution.
 
 This module defines tools that Claude can call for file operations,
 replacing text-based SEARCH/REPLACE parsing with structured JSON.
@@ -11,20 +11,22 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 
 from aider.prompts import Prompts
+from aider.bash_executor import BashExecutor, get_bash_tool
+from aider.ssh_executor import SSHExecutor, SSHConfig, get_ssh_exec_tool
 
 
 @dataclass
 class FileEdit:
     """A single file edit operation."""
     path: str
-    search: str
-    replace: str
+    old_str: str
+    new_str: str
     
     def to_dict(self) -> Dict[str, Any]:
         return {
             "path": self.path,
-            "search": self.search,
-            "replace": self.replace
+            "old_str": self.old_str,
+            "new_str": self.new_str
         }
 
 
@@ -57,7 +59,11 @@ def get_file_editing_tools() -> List[Dict[str, Any]]:
         List of tool definition dictionaries
     """
     prompts = Prompts.get()
-    
+    return _get_file_editing_tools_list(prompts)
+
+
+def _get_file_editing_tools_list(prompts) -> List[Dict[str, Any]]:
+    """Internal: Get the list of file editing tool definitions."""
     return [
         {
             "name": "read_file",
@@ -93,29 +99,6 @@ def get_file_editing_tools() -> List[Dict[str, Any]]:
                     }
                 },
                 "required": ["path", "old_str", "new_str"]
-            }
-        },
-        {
-            # Backward compatibility: edit_file is an alias for str_replace
-            "name": "edit_file",
-            "description": prompts.tools.edit_file,
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "The relative path to the file to edit"
-                    },
-                    "search": {
-                        "type": "string",
-                        "description": "The exact text to search for. Use empty string to append."
-                    },
-                    "replace": {
-                        "type": "string",
-                        "description": "The replacement text"
-                    }
-                },
-                "required": ["path", "search", "replace"]
             }
         },
         {
@@ -171,19 +154,35 @@ def get_file_editing_tools() -> List[Dict[str, Any]]:
     ]
 
 
-# Backward compatibility: module-level export
-FILE_EDITING_TOOLS = get_file_editing_tools()
+def get_all_tools(include_bash: bool = True, include_ssh_exec: bool = False) -> List[Dict[str, Any]]:
+    """
+    Get all tool definitions including file editing and optionally bash/ssh_exec.
+    
+    Args:
+        include_bash: Whether to include the bash tool
+        include_ssh_exec: Whether to include the ssh_exec tool for remote execution
+        
+    Returns:
+        List of tool definition dictionaries
+    """
+    tools = get_file_editing_tools()
+    if include_bash:
+        tools.append(get_bash_tool())
+    if include_ssh_exec:
+        tools.append(get_ssh_exec_tool())
+    return tools
 
 
 class ToolExecutor:
     """Executes file editing tools and tracks results."""
     
-    def __init__(self, io, backup_manager, root="."):
+    def __init__(self, io, backup_manager, root=".", bash_executor=None):
         self.io = io
         self.backup_manager = backup_manager
         self.root = Path(root)
         self.results = []
         self.prompts = Prompts.get()
+        self._bash_executor = bash_executor
     
     def execute_tool_calls(self, tool_calls: List[Any]) -> List[Dict[str, Any]]:
         """
@@ -246,15 +245,16 @@ class ToolExecutor:
                 return self._read_file(arguments)
             elif tool_name == "str_replace":
                 return self._str_replace(arguments)
-            elif tool_name == "edit_file":
-                # Backward compatibility: edit_file is now str_replace
-                return self._str_replace(arguments)
             elif tool_name == "create_file":
                 return self._create_file(arguments)
             elif tool_name == "delete_file":
                 return self._delete_file(arguments)
             elif tool_name == "rename_file":
                 return self._rename_file(arguments)
+            elif tool_name == "bash":
+                return self._bash(arguments)
+            elif tool_name == "ssh_exec":
+                return self._ssh_exec(arguments)
             else:
                 return self.prompts.errors.unknown_tool.format(tool_name=tool_name)
         except Exception as e:
@@ -265,9 +265,8 @@ class ToolExecutor:
         from aider.editblock import do_replace
         
         path = args["path"]
-        # Support both new parameter names (old_str/new_str) and legacy names (search/replace)
-        old_str = args.get("old_str") or args.get("search", "")
-        new_str = args.get("new_str") or args.get("replace", "")
+        old_str = args.get("old_str", "")
+        new_str = args.get("new_str", "")
         
         abs_path = self.root / path
         abs_path = abs_path.resolve()
@@ -392,6 +391,29 @@ class ToolExecutor:
             return content
         except FileOperationError as e:
             return self.prompts.errors.cannot_read.format(path=path, error=str(e))
+    
+    def _bash(self, args: dict) -> str:
+        """Execute bash tool."""
+        command = args["command"]
+        timeout = args.get("timeout")
+        
+        # Use injected bash executor or create one
+        if self._bash_executor is None:
+            self._bash_executor = BashExecutor(self.io, self.root)
+        
+        return self._bash_executor.execute(command, timeout)
+    
+    def _ssh_exec(self, args: Dict[str, Any]) -> str:
+        """Execute ssh_exec tool for remote SSH command execution."""
+        host = args["host"]
+        command = args["command"]
+        user = args.get("user")
+        timeout = args.get("timeout", 60)
+        
+        config = SSHConfig(host=host, user=user)
+        executor = SSHExecutor(self.io, config, require_confirmation=True)
+        
+        return executor.execute(command, timeout)
 
 
 def convert_tool_calls_to_messages(tool_calls: List[Any]) -> List[Dict[str, Any]]:

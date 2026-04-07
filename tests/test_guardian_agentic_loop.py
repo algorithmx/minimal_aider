@@ -146,7 +146,6 @@ class TestSendMessageExhausted:
         captured = capsys.readouterr()
         combined = captured.out + captured.err
         assert "Token limit exceeded" in combined or "token limit" in combined.lower()
-        assert coder.num_exhausted_context_windows == 1
 
 
 class TestSendMessageKeyboardInterrupt:

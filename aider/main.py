@@ -22,6 +22,8 @@ from aider.mcp import load_mcp_servers
 from aider.prompts import Prompts
 from aider.utils import split_chat_history_markdown
 
+from aider.ssh_executor import SSHConfig
+
 from aider.dump import dump  # noqa: F401
 
 
@@ -135,6 +137,15 @@ def main(argv=None, input=None, output=None, return_coder=False):
         except Exception as e:
             io.tool_warning(f"Could not restore chat history: {e}")
 
+    # Parse SSH config if enabled
+    ssh_config = None
+    if args.ssh_host:
+        ssh_config = SSHConfig(
+            host=args.ssh_host,
+            user=args.ssh_user,
+            key_file=args.ssh_key,
+        )
+
     # Create Coder via factory
     try:
         # Create Coder with all dependencies injected via factory method
@@ -149,6 +160,12 @@ def main(argv=None, input=None, output=None, return_coder=False):
             mcp_servers=mcp_servers,
             root=os.getcwd(),
             dry_run=args.dry_run,
+            bash_enabled=not args.no_bash,
+            bash_auto_confirm=args.auto_confirm_bash,
+            bash_timeout=args.bash_timeout,
+            ssh_enabled=args.enable_ssh_exec,
+            ssh_config=ssh_config,
+            ssh_auto_confirm=args.auto_confirm_ssh,
         )
     except Exception as e:
         io.tool_error(prompts.ui.error_creating_coder.format(error=e))

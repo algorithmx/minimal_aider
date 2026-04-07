@@ -1,9 +1,60 @@
+import datetime
+import json
 import os
 import sys
 from pathlib import Path
+from typing import Any, Optional
 
 from aider.exceptions import FileOperationError, FileReadError, raise_from_os_error
 from aider.prompts import Prompts
+
+
+class DebugLogger:
+    """Debug logger for interaction messages.
+    
+    Activated by setting AIDER_DEBUG_LOG environment variable to a file path.
+    Writes NDJSON (newline-delimited JSON) for incremental logging.
+    """
+    
+    def __init__(self, log_path: Optional[str] = None):
+        self.log_path = log_path or os.environ.get("AIDER_DEBUG_LOG")
+        self._file = None
+        self._enabled = self.log_path is not None
+    
+    def log(self, direction: str, type_: str, data: Any):
+        """Log an entry.
+        
+        Args:
+            direction: "to_llm", "from_llm", "user", "tool"
+            type_: "messages", "response", "tool_call", "tool_result", "user_input"
+            data: The data to log (must be JSON serializable)
+        """
+        if not self._enabled:
+            return
+        
+        entry = {
+            "timestamp": datetime.datetime.now().isoformat(),
+            "direction": direction,
+            "type": type_,
+            "data": data
+        }
+        
+        try:
+            if self._file is None:
+                Path(self.log_path).parent.mkdir(parents=True, exist_ok=True)
+                self._file = open(self.log_path, "a", encoding="utf-8")
+            
+            self._file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            self._file.flush()
+        except Exception:
+            # Fail silently - debug logging should never break the app
+            pass
+    
+    def close(self):
+        """Close the log file."""
+        if self._file:
+            self._file.close()
+            self._file = None
 
 # ANSI color codes
 class Colors:
@@ -45,6 +96,7 @@ class InputOutput:
         self.placeholder = None
         self._use_color = pretty and os.environ.get("NO_COLOR") is None
         self.prompts = Prompts.get()
+        self.debug_logger = DebugLogger()
 
     def _colorize(self, text, color):
         """Apply color if pretty mode is enabled."""
@@ -74,8 +126,8 @@ class InputOutput:
     # === Normalized System Messages ===
     
     def action(self, msg):
-        """Action in progress (dim/gray)."""
-        print(self._colorize(msg, Colors.BRIGHT_BLACK))
+        """Action in progress (bright cyan)."""
+        print(self._colorize(msg, Colors.BRIGHT_CYAN))
 
     def success(self, msg):
         """Success confirmation (green)."""
@@ -90,7 +142,7 @@ class InputOutput:
     def file_reading(self, filepath):
         """File being read."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix(self.prompts.ui.prefix_read, Colors.BRIGHT_BLACK)} {rel_path}")
+        print(f"{self._prefix(self.prompts.ui.prefix_read, Colors.BRIGHT_BLUE)} {rel_path}")
 
     def file_added(self, filepath):
         """File added to context."""
@@ -128,6 +180,118 @@ class InputOutput:
         """Show number of files in context."""
         msg = self.prompts.ui.files_in_context.format(count=count)
         print(f"{self._prefix(self.prompts.ui.prefix_context, Colors.CYAN)} {msg}")
+
+    # === LLM Status Messages ===
+    
+    def llm_request(self, sent_tokens):
+        """Print 'sent X tokens' status immediately when sending."""
+        msg = self.prompts.ui.llm_sent_tokens.format(tokens=sent_tokens)
+        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.BRIGHT_MAGENTA)} {msg}")
+
+    def llm_waiting(self):
+        """Print 'waiting for reply' status after sending."""
+        msg = self.prompts.ui.llm_waiting
+        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.BRIGHT_MAGENTA)} {msg}")
+
+    def llm_response(self, received_tokens):
+        """Print 'received X tokens' status."""
+        msg = self.prompts.ui.llm_received_tokens.format(tokens=received_tokens)
+        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.BRIGHT_MAGENTA)} {msg}")
+
+    def llm_empty_response(self):
+        """Print warning when LLM returns empty response."""
+        msg = self.prompts.ui.llm_empty_response
+        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.YELLOW)} {msg}", file=sys.stderr)
+
+    def llm_stream_incomplete(self):
+        """Print warning when stream ends without finish_reason."""
+        msg = self.prompts.ui.llm_stream_incomplete
+        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.YELLOW)} {msg}", file=sys.stderr)
+
+    def llm_thinking(self):
+        """Print status when model starts thinking/reasoning."""
+        msg = self.prompts.ui.llm_thinking
+        print(f"{self._prefix(self.prompts.ui.prefix_thinking, Colors.BRIGHT_YELLOW)} {msg}")
+
+    def llm_thinking_complete(self):
+        """Print status when model finishes thinking."""
+        msg = self.prompts.ui.llm_thinking_complete
+        print(f"{self._prefix(self.prompts.ui.prefix_thinking, Colors.BRIGHT_YELLOW)} {msg}")
+
+    # === API/Retry Failure Messages ===
+    
+    def api_error(self, error, will_retry=False, delay=0):
+        """Print API error with retry status."""
+        if will_retry:
+            msg = self.prompts.ui.api_error_retry.format(error=error, delay=delay)
+            color = Colors.YELLOW
+        else:
+            msg = self.prompts.ui.api_error_final.format(error=error)
+            color = Colors.RED
+        print(f"{self._prefix(self.prompts.ui.prefix_api, color)} {msg}", file=sys.stderr)
+
+    def retry_exhausted(self, error):
+        """Print when retries are exhausted."""
+        msg = self.prompts.ui.retry_exhausted.format(error=error)
+        print(f"{self._prefix(self.prompts.ui.prefix_retry, Colors.RED)} {msg}", file=sys.stderr)
+
+    def token_limit_hit(self, limit_type, tokens=0):
+        """Print token limit hit (input/output)."""
+        if limit_type == "context_window":
+            msg = self.prompts.ui.token_limit_context.format(tokens=tokens)
+        elif limit_type == "output_limit":
+            msg = self.prompts.ui.token_limit_output
+        else:
+            msg = f"token limit hit: {limit_type}"
+        print(f"{self._prefix(self.prompts.ui.prefix_api, Colors.RED)} {msg}", file=sys.stderr)
+
+    # === Tool Failure Messages ===
+    
+    def tool_execution_failed(self, tool_name, error):
+        """Print tool execution failure."""
+        msg = self.prompts.ui.tool_execution_failed.format(tool_name=tool_name, error=error)
+        print(f"{self._prefix(self.prompts.ui.prefix_tool, Colors.RED)} {msg}", file=sys.stderr)
+
+    def stream_error(self, error):
+        """Print stream processing error."""
+        msg = self.prompts.ui.stream_error.format(error=error)
+        print(f"{self._prefix(self.prompts.ui.prefix_api, Colors.RED)} {msg}", file=sys.stderr)
+
+    # === Bash Tool Messages ===
+    
+    def bash_confirm(self, command, is_dangerous=False):
+        """Print bash command confirmation request."""
+        if is_dangerous:
+            # Warning already printed by bash_dangerous_warning
+            pass
+        print(f"{self._prefix(self.prompts.ui.prefix_bash, Colors.BRIGHT_BLACK)} {command}")
+
+    def bash_dangerous_warning(self, reason):
+        """Print warning for dangerous commands."""
+        msg = self.prompts.ui.bash_dangerous_warning.format(reason=reason)
+        print(f"{self._prefix(self.prompts.ui.prefix_bash, Colors.YELLOW)} {msg}", file=sys.stderr)
+
+    def bash_running(self, command):
+        """Print bash command execution status."""
+        msg = self.prompts.ui.bash_running.format(command=command)
+        print(f"{self._prefix(self.prompts.ui.prefix_bash, Colors.BRIGHT_BLACK)} {msg}")
+
+    def bash_timeout(self, timeout):
+        """Print timeout message."""
+        msg = self.prompts.ui.bash_timeout.format(timeout=timeout)
+        print(f"{self._prefix(self.prompts.ui.prefix_bash, Colors.YELLOW)} {msg}", file=sys.stderr)
+
+    # === Debug Logging ===
+    
+    def log_debug(self, direction: str, type_: str, data: Any):
+        """Log debug entry if debug logging is enabled.
+        
+        Args:
+            direction: "to_llm", "from_llm", "user", "tool"
+            type_: "messages", "response", "tool_call", "tool_result", "user_input"
+            data: The data to log (must be JSON serializable)
+        """
+        self.debug_logger.log(direction, type_, data)
 
     # === Input Methods ===
     

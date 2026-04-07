@@ -85,7 +85,7 @@ class TestNewFileCreation:
         
         coder = _make_coder(tmp_path, fnames=[])
         
-        # Note: In the new tool-based architecture, edit_file tool can edit
+        # Note: In the new tool-based architecture, str_replace tool can edit
         # any file within the project root. The security model relies on
         # the LLM being instructed which files are in context, rather than
         # hard enforcement at the tool level.
@@ -93,7 +93,7 @@ class TestNewFileCreation:
         coder.abs_fnames.add(str(existing_file))
         
         tc = _make_tool_call(
-            "edit_file",
+            "str_replace",
             {
                 "path": "existing.py",
                 "old_str": "def old():\n    pass\n",

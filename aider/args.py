@@ -149,5 +149,54 @@ def get_parser():
         help="Perform a dry run without making changes",
         default=False,
     )
+    
+    # Bash tool settings
+    parser.add_argument(
+        "--no-bash",
+        action="store_true",
+        help="Disable bash command execution tool",
+        default=False,
+    )
+    parser.add_argument(
+        "--auto-confirm-bash",
+        action="store_true",
+        help="Auto-confirm bash commands (DANGEROUS)",
+        default=False,
+    )
+    parser.add_argument(
+        "--bash-timeout",
+        type=int,
+        default=60,
+        help="Default timeout for bash commands in seconds (default: 60)",
+    )
+    
+    # Remote SSH execution settings
+    parser.add_argument(
+        "--enable-ssh-exec",
+        action="store_true",
+        help="Enable ssh_exec tool for remote command execution via SSH",
+        default=False,
+    )
+    parser.add_argument(
+        "--ssh-host",
+        metavar="HOST",
+        help="Default SSH host for remote command execution (matches ~/.ssh/config Host)",
+    )
+    parser.add_argument(
+        "--ssh-user",
+        metavar="USER",
+        help="Default SSH username (optional, uses SSH config or current user if not set)",
+    )
+    parser.add_argument(
+        "--ssh-key",
+        metavar="PATH",
+        help="Path to SSH private key (optional, uses SSH agent or default keys)",
+    )
+    parser.add_argument(
+        "--auto-confirm-ssh",
+        action="store_true",
+        help="Auto-confirm remote SSH commands (DANGEROUS)",
+        default=False,
+    )
 
     return parser
