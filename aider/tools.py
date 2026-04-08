@@ -11,8 +11,8 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 
 from aider.prompts import Prompts
-from aider.bash_executor import BashExecutor, get_bash_tool
-from aider.ssh_executor import SSHExecutor, SSHConfig, get_ssh_exec_tool
+from aider.bash_executor import BashExecutor, get_bash_tool, get_bash_history_tool, get_bash_search_tool
+from aider.ssh_executor import SSHExecutor, SSHConfig, get_ssh_exec_tool, get_ssh_history_tool, get_ssh_search_tool
 
 
 @dataclass
@@ -159,8 +159,8 @@ def get_all_tools(include_bash: bool = True, include_ssh_exec: bool = False) -> 
     Get all tool definitions including file editing and optionally bash/ssh_exec.
     
     Args:
-        include_bash: Whether to include the bash tool
-        include_ssh_exec: Whether to include the ssh_exec tool for remote execution
+        include_bash: Whether to include the bash tool and history tools
+        include_ssh_exec: Whether to include the ssh_exec tool and history tools
         
     Returns:
         List of tool definition dictionaries
@@ -168,8 +168,12 @@ def get_all_tools(include_bash: bool = True, include_ssh_exec: bool = False) -> 
     tools = get_file_editing_tools()
     if include_bash:
         tools.append(get_bash_tool())
+        tools.append(get_bash_history_tool())
+        tools.append(get_bash_search_tool())
     if include_ssh_exec:
         tools.append(get_ssh_exec_tool())
+        tools.append(get_ssh_history_tool())
+        tools.append(get_ssh_search_tool())
     return tools
 
 
@@ -183,6 +187,7 @@ class ToolExecutor:
         self.results = []
         self.prompts = Prompts.get()
         self._bash_executor = bash_executor
+        self._ssh_executors = {}  # host -> SSHExecutor cache
     
     def execute_tool_calls(self, tool_calls: List[Any]) -> List[Dict[str, Any]]:
         """
@@ -255,6 +260,14 @@ class ToolExecutor:
                 return self._bash(arguments)
             elif tool_name == "ssh_exec":
                 return self._ssh_exec(arguments)
+            elif tool_name == "bash_history":
+                return self._bash_history(arguments)
+            elif tool_name == "bash_search":
+                return self._bash_search(arguments)
+            elif tool_name == "ssh_history":
+                return self._ssh_history(arguments)
+            elif tool_name == "ssh_search":
+                return self._ssh_search(arguments)
             else:
                 return self.prompts.errors.unknown_tool.format(tool_name=tool_name)
         except Exception as e:
@@ -403,6 +416,14 @@ class ToolExecutor:
         
         return self._bash_executor.execute(command, timeout)
     
+    def _get_ssh_executor(self, host: str, user: Optional[str] = None) -> SSHExecutor:
+        """Get or create cached SSHExecutor for host."""
+        cache_key = f"{user}@{host}" if user else host
+        if cache_key not in self._ssh_executors:
+            config = SSHConfig(host=host, user=user)
+            self._ssh_executors[cache_key] = SSHExecutor(self.io, config, require_confirmation=True)
+        return self._ssh_executors[cache_key]
+    
     def _ssh_exec(self, args: Dict[str, Any]) -> str:
         """Execute ssh_exec tool for remote SSH command execution."""
         host = args["host"]
@@ -410,10 +431,40 @@ class ToolExecutor:
         user = args.get("user")
         timeout = args.get("timeout", 60)
         
-        config = SSHConfig(host=host, user=user)
-        executor = SSHExecutor(self.io, config, require_confirmation=True)
-        
+        executor = self._get_ssh_executor(host, user)
         return executor.execute(command, timeout)
+    
+    def _bash_history(self, args: Dict[str, Any]) -> str:
+        """View bash command history."""
+        if self._bash_executor is None:
+            return "Error: No bash commands in history yet"
+        index = args.get("index", -1)
+        return self._bash_executor.view_log(index)
+    
+    def _bash_search(self, args: Dict[str, Any]) -> str:
+        """Search bash command history."""
+        if self._bash_executor is None:
+            return "Error: No bash commands in history yet"
+        pattern = args["pattern"]
+        return self._bash_executor.search_history(pattern)
+    
+    def _ssh_history(self, args: Dict[str, Any]) -> str:
+        """View SSH command history."""
+        host = args["host"]
+        user = args.get("user")
+        index = args.get("index", -1)
+        
+        executor = self._get_ssh_executor(host, user)
+        return executor.view_log(index)
+    
+    def _ssh_search(self, args: Dict[str, Any]) -> str:
+        """Search SSH command history."""
+        host = args["host"]
+        user = args.get("user")
+        pattern = args["pattern"]
+        
+        executor = self._get_ssh_executor(host, user)
+        return executor.search_history(pattern)
 
 
 def convert_tool_calls_to_messages(tool_calls: List[Any]) -> List[Dict[str, Any]]:

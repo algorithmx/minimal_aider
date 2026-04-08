@@ -1,0 +1,1 @@
+Use the ssh_exec tool to connect to the remote server and run "uname -r" to get the Linux kernel version. Then write the kernel version string to a file called kernel_version.txt (just the version string, nothing else).

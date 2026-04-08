@@ -143,7 +143,11 @@ def main(argv=None, input=None, output=None, return_coder=False):
         ssh_config = SSHConfig(
             host=args.ssh_host,
             user=args.ssh_user,
+            port=args.ssh_port,
             key_file=args.ssh_key,
+            control_master=args.ssh_control_master,
+            control_persist=args.ssh_control_persist,
+            control_path=args.ssh_control_path,
         )
 
     # Create Coder via factory

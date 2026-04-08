@@ -193,10 +193,42 @@ def get_parser():
         help="Path to SSH private key (optional, uses SSH agent or default keys)",
     )
     parser.add_argument(
+        "--ssh-port",
+        type=int,
+        default=22,
+        help="SSH port (default: 22)",
+    )
+    parser.add_argument(
         "--auto-confirm-ssh",
         action="store_true",
         help="Auto-confirm remote SSH commands (DANGEROUS)",
         default=False,
+    )
+    
+    # SSH ControlMaster / connection persistence settings
+    parser.add_argument(
+        "--ssh-control-master",
+        action="store_true",
+        help="Enable SSH ControlMaster for persistent connections (default: True)",
+        default=True,
+    )
+    parser.add_argument(
+        "--ssh-no-control-master",
+        action="store_true",
+        dest="ssh_control_master",
+        help="Disable SSH ControlMaster (use new connection for each command)",
+    )
+    parser.add_argument(
+        "--ssh-control-persist",
+        metavar="TIME",
+        default="30m",
+        help="How long to persist SSH connection (default: 30m). Examples: 10m, 1h, yes (forever)",
+    )
+    parser.add_argument(
+        "--ssh-control-path",
+        metavar="PATH",
+        default="~/.ssh/controlmasters/%r@%h:%p",
+        help="Directory for SSH control sockets (default: ~/.ssh/controlmasters/%%r@%%h:%%p)",
     )
 
     return parser

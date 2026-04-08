@@ -1,0 +1,11 @@
+{
+    "description": "SSH remote exec: ask LLM to get Linux kernel version from remote server",
+    "category": "remote_exec",
+    "difficulty": 1,
+    "files_to_add": [],
+    "timeout": 120,
+    "ssh_host": "192.168.100.155",
+    "ssh_user": "root",
+    "ssh_port": 2222,
+    "ssh_key": "~/.ssh/id_ed25519"
+}

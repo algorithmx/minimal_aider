@@ -11,7 +11,6 @@ from pathlib import Path
 try:
     from mcp import ClientSession
     from mcp._version import __version__ as mcp_version
-
     HAS_MCP = True
 except ImportError:
     HAS_MCP = False
@@ -62,6 +61,21 @@ class ToolProcessor:
             include_bash=self.bash_enabled,
             include_ssh_exec=self.ssh_enabled
         ))
+
+        # Annotate ssh_exec tool with configured SSH details
+        if self.ssh_enabled and self.ssh_config:
+            for tool in tool_list:
+                if tool.get("name") == "ssh_exec":
+                    ssh_info = f"\n\nConfigured SSH connection:\n- Host: {self.ssh_config.host}"
+                    if self.ssh_config.user:
+                        ssh_info += f"\n- User: {self.ssh_config.user}"
+                    if self.ssh_config.port and self.ssh_config.port != 22:
+                        ssh_info += f"\n- Port: {self.ssh_config.port}"
+                    if self.ssh_config.key_file:
+                        ssh_info += f"\n- Key: {self.ssh_config.key_file}"
+                    ssh_info += "\n\nYou can use these defaults directly by passing the host parameter."
+                    tool["description"] += ssh_info
+                    break
 
         # Add MCP tools
         if self.mcp_tools:
@@ -375,11 +389,18 @@ class ToolProcessor:
             timeout = args.get("timeout", 60)
 
             # Create config with defaults from CLI if available
-            config = SSHConfig(
-                host=host,
-                user=user or (self.ssh_config.user if self.ssh_config else None),
-                key_file=self.ssh_config.key_file if self.ssh_config else None,
-            )
+            if self.ssh_config:
+                config = SSHConfig(
+                    host=host,
+                    user=user or self.ssh_config.user,
+                    port=self.ssh_config.port,
+                    key_file=self.ssh_config.key_file,
+                    control_master=self.ssh_config.control_master,
+                    control_persist=self.ssh_config.control_persist,
+                    control_path=self.ssh_config.control_path,
+                )
+            else:
+                config = SSHConfig(host=host, user=user)
 
             # Create executor
             executor = SSHExecutor(
@@ -469,8 +490,6 @@ class ToolProcessor:
         if not HAS_MCP:
             self.io.tool_warning(self.prompts.errors.mcp_not_available)
             return tool_responses
-
-        from mcp import ClientSession
 
         async def _exec_server_tools(server, tool_calls_list):
             tool_responses = []

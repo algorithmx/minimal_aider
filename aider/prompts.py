@@ -626,7 +626,14 @@ The LLM can also use the read_file tool to access files dynamically.
         
         ns.rename_file = "Rename or move a file."
         
-        ns.bash = """Execute a shell command on the local machine where aider is running. Use for builds, tests, git operations, and file exploration. Commands require user approval; dangerous commands trigger extra warnings. Result format: [LOCAL] Exit code: N"""
+        ns.bash = """Execute a shell command on the local machine where aider is running.
+
+Use for builds, tests, git operations, and file exploration.
+
+View history: Use bash_history tool with index (1=first, -1=most recent)
+Search history: Use bash_search tool with pattern
+
+Result format: [LOCAL] Exit code: N"""
 
         object.__setattr__(instance, 'tools', ns)
     

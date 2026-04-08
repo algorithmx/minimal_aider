@@ -111,6 +111,18 @@ def run_task(task_dir, meta, env, model=None, keep_tmp=False):
         for f in files_to_add:
             aider_args.append(str(workdir / f))
 
+        # Add SSH args if task specifies remote exec
+        if meta.get("ssh_host"):
+            aider_args.extend(["--enable-ssh-exec"])
+            aider_args.extend(["--ssh-host", meta["ssh_host"]])
+            if meta.get("ssh_user"):
+                aider_args.extend(["--ssh-user", meta["ssh_user"]])
+            if meta.get("ssh_key"):
+                aider_args.extend(["--ssh-key", meta["ssh_key"]])
+            if meta.get("ssh_port"):
+                aider_args.extend(["--ssh-port", str(meta["ssh_port"])])  # note: may need arg support
+            aider_args.extend(["--auto-confirm-ssh"])
+
         # 3. Run the agent
         t0 = time.time()
         try:
