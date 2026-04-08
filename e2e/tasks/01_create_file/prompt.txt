@@ -1,0 +1,5 @@
+Create the file calculator.py with these functions:
+- add(a, b) returns a + b
+- subtract(a, b) returns a - b
+- multiply(a, b) returns a * b
+- divide(a, b) returns a / b (raises ValueError if b is 0)

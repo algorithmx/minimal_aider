@@ -1,0 +1,7 @@
+{
+    "description": "Create a file in a subdirectory that doesn't exist yet",
+    "category": "file_creation",
+    "difficulty": 2,
+    "files_to_add": ["utils/helpers.py"],
+    "timeout": 90
+}

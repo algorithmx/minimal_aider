@@ -1,0 +1,7 @@
+{
+    "description": "Fix an off-by-one bug in an existing function",
+    "category": "bug_fix",
+    "difficulty": 1,
+    "files_to_add": ["stats.py"],
+    "timeout": 90
+}

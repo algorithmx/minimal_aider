@@ -1,0 +1,7 @@
+{
+    "description": "Rename a function and update all call sites",
+    "category": "refactor",
+    "difficulty": 1,
+    "files_to_add": ["math_ops.py"],
+    "timeout": 90
+}

@@ -1,0 +1,7 @@
+{
+    "description": "Multi-step: create a new module and integrate it with existing code",
+    "category": "multi_step",
+    "difficulty": 2,
+    "files_to_add": ["app.py"],
+    "timeout": 120
+}

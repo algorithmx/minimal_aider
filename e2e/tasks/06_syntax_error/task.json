@@ -1,0 +1,7 @@
+{
+    "description": "Fix a syntax error in a Python file",
+    "category": "bug_fix",
+    "difficulty": 1,
+    "files_to_add": ["shapes.py"],
+    "timeout": 90
+}

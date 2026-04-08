@@ -1,0 +1,1 @@
+Add a function called count_words(text) to text_utils.py that counts the number of words in a string. Split on whitespace and return the count. An empty string should return 0. Do not modify the existing functions.

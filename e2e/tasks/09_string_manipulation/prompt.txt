@@ -1,0 +1,4 @@
+Fix the bugs in formatter.py:
+1. title_case should capitalize the first letter of each word (it currently only lowercases everything)
+2. slug should replace spaces with hyphens and lowercase (it currently replaces hyphens with spaces)
+Make sure both functions work correctly.

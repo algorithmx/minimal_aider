@@ -1,0 +1,1 @@
+Edit greeter.py so that the greet() function accepts an optional greeting parameter with default value "Hello". So greet("Alice") returns "Hello, Alice!" and greet("Alice", greeting="Hi") returns "Hi, Alice!".

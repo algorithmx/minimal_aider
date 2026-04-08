@@ -1,0 +1,7 @@
+{
+    "description": "Edit multiple files: move a class and update imports",
+    "category": "multi_file",
+    "difficulty": 2,
+    "files_to_add": ["main.py", "models.py"],
+    "timeout": 120
+}

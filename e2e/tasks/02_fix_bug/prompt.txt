@@ -1,0 +1,1 @@
+Fix the bug in stats.py. The average function returns the wrong result. For the list [1, 2, 3, 4, 5] it should return 3.0 but currently returns something else. Fix it so it computes the correct average.

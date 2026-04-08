@@ -1,0 +1,7 @@
+{
+    "description": "Create a new Python file from scratch with specified functions",
+    "category": "file_creation",
+    "difficulty": 1,
+    "files_to_add": ["calculator.py"],
+    "timeout": 90
+}

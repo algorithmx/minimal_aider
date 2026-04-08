@@ -1,0 +1,7 @@
+{
+    "description": "Fix string processing logic with multiple issues",
+    "category": "bug_fix",
+    "difficulty": 2,
+    "files_to_add": ["formatter.py"],
+    "timeout": 90
+}

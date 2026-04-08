@@ -1,0 +1,3 @@
+In the current directory:
+1. Create a new file validators.py with a function is_valid_email(email) that returns True if the email contains exactly one @ and at least one dot after the @. Otherwise return False.
+2. Edit app.py to import is_valid_email from validators and update register_user so it checks the email using is_valid_email. If invalid, raise ValueError with message "Invalid email".

@@ -1,0 +1,7 @@
+{
+    "description": "Edit existing code to add new behavior to a function",
+    "category": "code_edit",
+    "difficulty": 1,
+    "files_to_add": ["greeter.py"],
+    "timeout": 90
+}

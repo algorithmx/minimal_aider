@@ -1,0 +1,7 @@
+{
+    "description": "Add a new function to an existing module",
+    "category": "code_edit",
+    "difficulty": 1,
+    "files_to_add": ["text_utils.py"],
+    "timeout": 90
+}
