@@ -1,7 +1,7 @@
 """
 Text replacement utilities for minimal_aider.
 
-Core replacement algorithm functions used by ToolExecutor.
+Core replacement algorithm functions for SEARCH/REPLACE editing.
 """
 
 import difflib

@@ -1,76 +1,13 @@
 """
 Refactor guardian tests for Coder tool-processing methods.
 
-These tests exercise Coder methods (process_tool_calls, _process_read_file_calls,
-apply_tool_calls, get_tool_list) that are slated for extraction into a future
-ToolProcessor class.  Every test operates on Coder directly.
+These tests exercise Coder's process_tool_calls and get_tool_list,
+which delegate to ToolProcessor. Uses shared helpers from conftest.py.
 """
-
-import json
 
 import pytest
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
-    from aider.di import create_coder
-    from aider.io import InputOutput
-
-    mock_model = type("MockModel", (), {
-        "name": "test-model",
-        "streaming": False,
-        "info": {"max_input_tokens": 100000},
-        "use_system_prompt": True,
-        "system_prompt_prefix": None,
-        "token_count": lambda self, x: 100,
-        "cache_control": False,
-        "edit_format": "whole",
-    })()
-    io = InputOutput()
-    coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path), dry_run=dry_run)
-    if read_only_fnames:
-        for f in read_only_fnames:
-            abs_f = str(tmp_path / f)
-            coder.abs_read_only_fnames.add(abs_f)
-    return coder
-
-
-def _make_tool_call(name, args_dict, call_id="call_1"):
-    return type("ToolCall", (), {
-        "id": call_id,
-        "function": type("Function", (), {
-            "name": name,
-            "arguments": json.dumps(args_dict),
-        })(),
-    })()
-
-
-def _make_tool_call_response(tool_calls):
-    msg = type("Message", (), {
-        "tool_calls": tool_calls,
-        "content": None,
-        "to_dict": lambda self=None: {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.function.name,
-                        "arguments": tc.function.arguments,
-                    },
-                }
-                for tc in tool_calls
-            ],
-        },
-    })()
-    return type("Response", (), {
-        "choices": [type("Choice", (), {"message": msg})()]
-    })()
+from .helpers import _make_coder, _make_tool_call, _make_tool_call_response, _apply_tool_calls
 
 
 # ---------------------------------------------------------------------------
@@ -90,13 +27,11 @@ class TestProcessToolCallsReadFileAllowed:
     """2. read_file on an allowed file returns content and adds file to context."""
 
     def test_process_tool_calls_read_file_allowed(self, tmp_path):
-        # Create a file on disk
         f = tmp_path / "hello.py"
         f.write_text("print('hello')\n")
 
         coder = _make_coder(tmp_path)
         abs_path = str(f)
-        # Allow the file through allowed_fnames (not yet in abs_fnames)
         coder.allowed_fnames.add(abs_path)
 
         tc = _make_tool_call("read_file", {"path": "hello.py"})
@@ -105,11 +40,8 @@ class TestProcessToolCallsReadFileAllowed:
         result = coder.process_tool_calls(resp)
 
         assert result is True
-        # File should now be in abs_fnames
         assert abs_path in coder.abs_fnames
-        # cur_messages should have the assistant msg + tool result
         assert len(coder.cur_messages) >= 2
-        # The tool result should contain the file content
         tool_result_msg = coder.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "print('hello')" in content_block["content"]
@@ -119,7 +51,6 @@ class TestProcessToolCallsReadFileDenied:
     """3. read_file on a non-allowed file returns an access-denied error."""
 
     def test_process_tool_calls_read_file_denied(self, tmp_path):
-        # Create a file on disk but do NOT add it to allowed_fnames or abs_fnames
         f = tmp_path / "secret.py"
         f.write_text("secret = 42\n")
 
@@ -131,7 +62,6 @@ class TestProcessToolCallsReadFileDenied:
         result = coder.process_tool_calls(resp)
 
         assert result is True
-        # Tool result should contain "Access denied"
         tool_result_msg = coder.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "Access denied" in content_block["content"]
@@ -142,7 +72,6 @@ class TestProcessToolCallsReadFileNotFound:
 
     def test_process_tool_calls_read_file_not_found(self, tmp_path):
         coder = _make_coder(tmp_path)
-        # Allow a file that doesn't exist on disk
         abs_path = str(tmp_path / "ghost.py")
         coder.allowed_fnames.add(abs_path)
 
@@ -162,7 +91,6 @@ class TestProcessToolCallsReadFileNotAFile:
 
     def test_process_tool_calls_read_file_not_a_file(self, tmp_path):
         coder = _make_coder(tmp_path)
-        # Create a subdirectory and add its absolute path to allowed_fnames
         subdir = tmp_path / "subdir"
         subdir.mkdir()
         coder.allowed_fnames.add(str(subdir))
@@ -202,11 +130,8 @@ class TestProcessToolCallsStrReplace:
         result = coder.process_tool_calls(resp)
 
         assert result is True
-        # File content should have changed
         assert "def new():" in f.read_text()
-        # edited files should be tracked in aider_edited_files
         assert abs_path in coder.aider_edited_files
-        # cur_messages should have assistant msg + tool result
         assert len(coder.cur_messages) >= 2
 
 
@@ -225,11 +150,9 @@ class TestProcessToolCallsCreateFile:
         result = coder.process_tool_calls(resp)
 
         assert result is True
-        # File should exist on disk
         new_file = tmp_path / "brand_new.py"
         assert new_file.exists()
         assert new_file.read_text() == "x = 1\n"
-        # File should be added to abs_fnames
         assert str(new_file) in coder.abs_fnames
 
 
@@ -239,7 +162,7 @@ class TestProcessToolCallsToolLimit:
     def test_process_tool_calls_tool_limit(self, tmp_path):
         coder = _make_coder(tmp_path)
         coder.max_tool_calls = 5
-        coder.num_tool_calls = 5  # Already at the limit
+        coder.num_tool_calls = 5
 
         f = tmp_path / "some.py"
         f.write_text("pass\n")
@@ -248,18 +171,14 @@ class TestProcessToolCallsToolLimit:
         tc = _make_tool_call("read_file", {"path": "some.py"})
         resp = _make_tool_call_response([tc])
 
-        # With num_tool_calls == max_tool_calls the guard condition
-        # (self.num_tool_calls < self.max_tool_calls) is False for every
-        # category, so process_tool_calls should return False.
         result = coder.process_tool_calls(resp)
         assert result is False
 
 
 class TestProcessToolCallsMixed:
-    """9. Both read_file and str_replace in same response; read_file processed first."""
+    """9. Both read_file and str_replace in same response."""
 
     def test_process_tool_calls_mixed(self, tmp_path):
-        # Set up two files
         read_f = tmp_path / "read_me.py"
         read_f.write_text("# read target\n")
 
@@ -278,29 +197,21 @@ class TestProcessToolCallsMixed:
         )
         resp = _make_tool_call_response([read_tc, edit_tc])
 
-        # The recursive path in coder.py process_tool_calls has a known
-        # lambda-binding issue when re-dispatching remaining calls.
-        # To test the "read_file first" behaviour robustly, we verify
-        # the read_file side-effect that occurs before the recursion.
-        # We catch the TypeError from the recursive call so the test
-        # still validates the ordering guarantee.
-        try:
-            result = coder.process_tool_calls(resp)
-        except TypeError:
-            # The recursive re-dispatch fails due to a lambda-binding
-            # issue in coder.py, but the read_file step already ran.
-            result = None
+        result = coder.process_tool_calls(resp)
 
-        # read_file was processed first: file added to abs_fnames
+        assert result is True
         assert str(read_f) in coder.abs_fnames
-        # num_tool_calls was incremented at least once (for read_file)
         assert coder.num_tool_calls >= 1
-        # cur_messages has at least the assistant msg + read_file result
-        assert len(coder.cur_messages) >= 2
-        # The first round of messages corresponds to read_file
-        tool_result_msg = coder.cur_messages[-1]
-        content_block = tool_result_msg["content"][0]
-        assert "# read target" in content_block["content"]
+        assert len(coder.cur_messages) >= 3
+        all_content = "".join(
+            block["content"]
+            for msg in coder.cur_messages
+            if msg.get("role") == "user"
+            for block in msg.get("content", [])
+            if block.get("type") == "tool_result"
+        )
+        assert "# read target" in all_content
+        assert "Successfully edited" in all_content
 
 
 class TestGetToolListWithoutMcp:
@@ -314,7 +225,6 @@ class TestGetToolListWithoutMcp:
 
         result = coder.get_tool_list()
 
-        # Should contain file editing tools + bash tool
         expected_tools = get_all_tools(include_bash=True)
         assert len(result) == len(expected_tools)
         result_names = [t["name"] for t in result]
@@ -329,7 +239,6 @@ class TestGetToolListWithMcp:
         from aider.tools import get_all_tools
 
         coder = _make_coder(tmp_path)
-        # MCP tools use OpenAI format: {"function": {"name": "..."}}
         custom_tool = {"function": {"name": "custom_tool"}}
         coder.mcp_tools = [("server1", [custom_tool])]
 
@@ -338,13 +247,10 @@ class TestGetToolListWithMcp:
         expected_tools = get_all_tools(include_bash=True)
         expected_len = len(expected_tools) + 1
         assert len(result) == expected_len
-        # Last tool should be the MCP custom tool
         assert result[-1] == custom_tool
-        # All file editing and bash tools should be present (they have a top-level "name")
         file_tool_names = [t["name"] for t in result if "name" in t]
         for t in expected_tools:
             assert t["name"] in file_tool_names
-        # The MCP tool should be retrievable from its nested format
         mcp_names = [
             t.get("function", {}).get("name")
             for t in result
@@ -354,7 +260,7 @@ class TestGetToolListWithMcp:
 
 
 class TestApplyToolCallsCreatesBackup:
-    """12. apply_tool_calls uses backup_manager."""
+    """12. Tool execution uses backup_manager."""
 
     def test_apply_tool_calls_creates_backup(self, tmp_path):
         from aider.backup import BackupManager
@@ -370,14 +276,13 @@ class TestApplyToolCallsCreatesBackup:
             {"path": "target.py", "old_str": "x = 1", "new_str": "x = 2"},
         )
 
-        coder.apply_tool_calls([tc])
+        _apply_tool_calls(coder, [tc])
 
-        # backup_manager should be available
         assert isinstance(coder.backup_manager, BackupManager)
 
 
 class TestApplyToolCallsEditedFiles:
-    """13. After successful str_replace, edited files are tracked in the return value."""
+    """13. After successful str_replace, edited files are tracked."""
 
     def test_apply_tool_calls_edited_files(self, tmp_path):
         f = tmp_path / "tracked.py"
@@ -391,17 +296,16 @@ class TestApplyToolCallsEditedFiles:
             {"path": "tracked.py", "old_str": "val = 10", "new_str": "val = 20"},
         )
 
-        edited, tool_results = coder.apply_tool_calls([tc])
+        edited, tool_results = _apply_tool_calls(coder, [tc])
 
         abs_path = str(f)
         assert abs_path in edited
         assert len(tool_results) == 1
-        # Verify content changed
         assert "val = 20" in f.read_text()
 
 
 class TestApplyToolCallsDryRun:
-    """14. With dry_run=True, linting is skipped (no linter attribute created)."""
+    """14. With dry_run=True, linting is skipped."""
 
     def test_apply_tool_calls_dry_run(self, tmp_path):
         f = tmp_path / "nolint.py"
@@ -415,9 +319,7 @@ class TestApplyToolCallsDryRun:
             {"path": "nolint.py", "old_str": "def foo():\n    pass", "new_str": "def bar():\n    pass"},
         )
 
-        edited, tool_results = coder.apply_tool_calls([tc])
+        edited, tool_results = _apply_tool_calls(coder, [tc])
 
         assert len(edited) > 0
-        # dry_run should prevent _lint_edited_files from running,
-        # so the linter attribute should not be created
         assert not hasattr(coder, "linter")

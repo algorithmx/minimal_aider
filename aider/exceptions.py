@@ -72,6 +72,11 @@ class FileAccessError(FileOperationError):
     pass
 
 
+class FileAlreadyExistsError(FileOperationError):
+    """File already exists when expected not to."""
+    pass
+
+
 # =============================================================================
 # Edit Operations
 # =============================================================================

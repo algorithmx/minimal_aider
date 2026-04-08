@@ -456,10 +456,6 @@ class Coder:
         """Get tool list via ToolProcessor."""
         return self.tool_processor.get_tool_list()
 
-    def apply_tool_calls(self, tool_calls):
-        """Apply file editing tool calls via ToolProcessor."""
-        return self.tool_processor.apply_tool_calls(tool_calls)
-
     def show_exhausted_error(self):
         """Show error when token limit is exhausted."""
         output_tokens = 0

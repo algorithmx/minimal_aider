@@ -11,7 +11,7 @@ from aider.backup import BackupManager
 from aider.linter import Linter
 from aider.edit_applier import EditApplier
 
-def create_coder(main_model=None, io=None, root=None, dry_run=False, 
+def create_coder(main_model=None, io=None, root=None, dry_run=False,
                  bash_enabled=True, bash_auto_confirm=False, bash_timeout=60,
                  ssh_enabled=False, ssh_config=None, ssh_auto_confirm=False,
                  **kwargs):
@@ -19,12 +19,12 @@ def create_coder(main_model=None, io=None, root=None, dry_run=False,
     Create a Coder with all dependencies wired.
     """
     root = root or os.getcwd()
-    
+
     # Core services
     file_manager = FileManager(root, io)
     backup_manager = BackupManager()
     linter = Linter(io=io)
-    
+
     # Collaborators (dependency order matters)
     message_builder = MessageBuilder(file_manager=file_manager)
     edit_applier = EditApplier(backup_manager, io, linter)
@@ -43,14 +43,14 @@ def create_coder(main_model=None, io=None, root=None, dry_run=False,
     )
     stream_handler = StreamHandler(io=io)
     slash_command_handler = SlashCommandHandler(file_manager=file_manager, io=io)
-    
+
     agentic_loop = AgenticLoop(
         stream_handler=stream_handler,
         tool_processor=tool_processor,
         message_builder=message_builder,
         io=io,
     )
-    
+
     return Coder(
         main_model=main_model,
         io=io,
