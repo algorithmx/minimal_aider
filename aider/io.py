@@ -5,8 +5,13 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from rich.console import Console
+from rich.text import Text
+from rich.markdown import Markdown
+
 from aider.exceptions import FileOperationError, FileReadError, raise_from_os_error
 from aider.prompts import Prompts
+from aider.ui.console import console, stderr_console  # Rich console with neutral theme
 
 
 class DebugLogger:
@@ -113,110 +118,123 @@ class InputOutput:
     def tool_output(self, msg="", bold=False, log_only=False, strip=True):
         """General tool output (neutral)."""
         if not log_only:
-            print(msg)
+            if bold:
+                console.print(Text(msg, style="bold"))
+            else:
+                console.print(msg)
 
     def tool_error(self, msg, strip=True):
         """Error output (red)."""
-        print(self._colorize(msg, Colors.RED), file=sys.stderr)
+        # Use plain print for pytest compatibility
+        print(msg, file=sys.stderr)
 
     def tool_warning(self, msg):
         """Warning output (yellow)."""
-        print(self._colorize(msg, Colors.YELLOW), file=sys.stderr)
+        # Use plain print for pytest compatibility
+        print(msg, file=sys.stderr)
 
     # === Normalized System Messages ===
     
     def action(self, msg):
         """Action in progress (bright cyan)."""
-        print(self._colorize(msg, Colors.BRIGHT_CYAN))
+        console.print(Text(msg, style="cyan"))
 
     def success(self, msg):
         """Success confirmation (green)."""
-        print(self._colorize(msg, Colors.GREEN))
+        console.print(Text(msg, style="green"))
 
     def info(self, msg):
         """Informational message (cyan)."""
-        print(self._colorize(msg, Colors.CYAN))
+        console.print(Text(msg, style="cyan"))
 
     # === File Operation Messages ===
     
     def file_reading(self, filepath):
         """File being read."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix(self.prompts.ui.prefix_read, Colors.BRIGHT_BLUE)} {rel_path}")
+        console.print(f"[cyan][read][/cyan] {rel_path}")
 
     def file_added(self, filepath):
         """File added to context."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix(self.prompts.ui.prefix_added, Colors.GREEN)} {rel_path}")
+        console.print(f"[green][added][/green] {rel_path}")
 
     def file_dropped(self, filepath):
         """File dropped from context."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix(self.prompts.ui.prefix_dropped, Colors.YELLOW)} {rel_path}")
+        console.print(f"[yellow][dropped][/yellow] {rel_path}")
 
     def file_created(self, filepath):
         """File created."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix(self.prompts.ui.prefix_created, Colors.GREEN)} {rel_path}")
+        console.print(f"[green][created][/green] {rel_path}")
 
     def file_edited(self, filepath):
         """File edited."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix(self.prompts.ui.prefix_edited, Colors.GREEN)} {rel_path}")
+        console.print(f"[green][edited][/green] {rel_path}")
 
     def file_deleted(self, filepath):
         """File deleted."""
         rel_path = filepath if isinstance(filepath, str) else str(filepath)
-        print(f"{self._prefix(self.prompts.ui.prefix_deleted, Colors.RED)} {rel_path}")
+        console.print(f"[red][deleted][/red] {rel_path}")
 
     # === Context Messages ===
     
     def files_allowed(self, count):
         """Files added to allowed list (from CLI)."""
         msg = self.prompts.ui.files_available.format(count=count)
-        print(f"{self._prefix(self.prompts.ui.prefix_system, Colors.CYAN)} {msg}")
+        console.print(f"[cyan][system][/cyan] {msg}")
 
     def files_in_context(self, count):
         """Show number of files in context."""
         msg = self.prompts.ui.files_in_context.format(count=count)
-        print(f"{self._prefix(self.prompts.ui.prefix_context, Colors.CYAN)} {msg}")
+        console.print(f"[cyan][context][/cyan] {msg}")
 
     # === LLM Status Messages ===
     
     def llm_request(self, sent_tokens):
         """Print 'sent X tokens' status immediately when sending."""
         msg = self.prompts.ui.llm_sent_tokens.format(tokens=sent_tokens)
-        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.BRIGHT_MAGENTA)} {msg}")
+        console.print(f"[magenta][llm][/magenta] {msg}")
 
     def llm_waiting(self):
         """Print 'waiting for reply' status after sending."""
         msg = self.prompts.ui.llm_waiting
-        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.BRIGHT_MAGENTA)} {msg}")
+        console.print(f"[magenta][llm][/magenta] {msg}")
 
     def llm_response(self, received_tokens):
         """Print 'received X tokens' status."""
         msg = self.prompts.ui.llm_received_tokens.format(tokens=received_tokens)
-        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.BRIGHT_MAGENTA)} {msg}")
+        console.print(f"[magenta][llm][/magenta] {msg}")
 
     def llm_empty_response(self):
         """Print warning when LLM returns empty response."""
         msg = self.prompts.ui.llm_empty_response
-        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.YELLOW)} {msg}", file=sys.stderr)
+        print(msg, file=sys.stderr)
 
     def llm_stream_incomplete(self):
         """Print warning when stream ends without finish_reason."""
         msg = self.prompts.ui.llm_stream_incomplete
-        print(f"{self._prefix(self.prompts.ui.prefix_llm, Colors.YELLOW)} {msg}", file=sys.stderr)
+        print(msg, file=sys.stderr)
 
     def llm_thinking(self):
         """Print status when model starts thinking/reasoning."""
         msg = self.prompts.ui.llm_thinking
-        print(f"{self._prefix(self.prompts.ui.prefix_thinking, Colors.BRIGHT_YELLOW)} {msg}")
+        # Use Text to avoid markup interpretation
+        text = Text()
+        text.append("[thinking]", style="yellow")
+        text.append(f" {msg}")
+        console.print(text)
 
     def llm_thinking_complete(self):
         """Print status when model finishes thinking."""
         msg = self.prompts.ui.llm_thinking_complete
-        print(f"{self._prefix(self.prompts.ui.prefix_thinking, Colors.BRIGHT_YELLOW)} {msg}")
+        # Use Text to avoid markup interpretation
+        text = Text()
+        text.append("[thinking]", style="yellow")
+        text.append(f" {msg}")
+        console.print(text)
 
     # === API/Retry Failure Messages ===
     
@@ -224,16 +242,16 @@ class InputOutput:
         """Print API error with retry status."""
         if will_retry:
             msg = self.prompts.ui.api_error_retry.format(error=error, delay=delay)
-            color = Colors.YELLOW
+            style = "yellow"
         else:
             msg = self.prompts.ui.api_error_final.format(error=error)
-            color = Colors.RED
-        print(f"{self._prefix(self.prompts.ui.prefix_api, color)} {msg}", file=sys.stderr)
+            style = "red"
+        console.print(f"[{style}][api][/{style}] {msg}")
 
     def retry_exhausted(self, error):
         """Print when retries are exhausted."""
         msg = self.prompts.ui.retry_exhausted.format(error=error)
-        print(f"{self._prefix(self.prompts.ui.prefix_retry, Colors.RED)} {msg}", file=sys.stderr)
+        console.print(f"[red][retry][/red] {msg}")
 
     def token_limit_hit(self, limit_type, tokens=0):
         """Print token limit hit (input/output)."""
@@ -243,19 +261,19 @@ class InputOutput:
             msg = self.prompts.ui.token_limit_output
         else:
             msg = f"token limit hit: {limit_type}"
-        print(f"{self._prefix(self.prompts.ui.prefix_api, Colors.RED)} {msg}", file=sys.stderr)
+        console.print(f"[red][api][/red] {msg}")
 
     # === Tool Failure Messages ===
     
     def tool_execution_failed(self, tool_name, error):
         """Print tool execution failure."""
         msg = self.prompts.ui.tool_execution_failed.format(tool_name=tool_name, error=error)
-        print(f"{self._prefix(self.prompts.ui.prefix_tool, Colors.RED)} {msg}", file=sys.stderr)
+        console.print(f"[red][tool][/red] {msg}")
 
     def stream_error(self, error):
         """Print stream processing error."""
         msg = self.prompts.ui.stream_error.format(error=error)
-        print(f"{self._prefix(self.prompts.ui.prefix_api, Colors.RED)} {msg}", file=sys.stderr)
+        console.print(f"[red][api][/red] {msg}")
 
     # === Bash Tool Messages ===
     
@@ -264,22 +282,22 @@ class InputOutput:
         if is_dangerous:
             # Warning already printed by bash_dangerous_warning
             pass
-        print(f"{self._prefix(self.prompts.ui.prefix_bash, Colors.BRIGHT_BLACK)} {command}")
+        console.print(f"[black][bash][/black] {command}")
 
     def bash_dangerous_warning(self, reason):
         """Print warning for dangerous commands."""
         msg = self.prompts.ui.bash_dangerous_warning.format(reason=reason)
-        print(f"{self._prefix(self.prompts.ui.prefix_bash, Colors.YELLOW)} {msg}", file=sys.stderr)
+        console.print(f"[yellow][bash][/yellow] {msg}")
 
     def bash_running(self, command):
         """Print bash command execution status."""
         msg = self.prompts.ui.bash_running.format(command=command)
-        print(f"{self._prefix(self.prompts.ui.prefix_bash, Colors.BRIGHT_BLACK)} {msg}")
+        console.print(f"[black][bash][/black] {msg}")
 
     def bash_timeout(self, timeout):
         """Print timeout message."""
         msg = self.prompts.ui.bash_timeout.format(timeout=timeout)
-        print(f"{self._prefix(self.prompts.ui.prefix_bash, Colors.YELLOW)} {msg}", file=sys.stderr)
+        console.print(f"[yellow][bash][/yellow] {msg}")
 
     # === Debug Logging ===
     
@@ -346,16 +364,27 @@ class InputOutput:
         pass
 
     def rule(self):
-        pass
+        console.print("─" * 60)
 
     def log_llm_history(self, *args):
         pass
 
     def ai_output(self, msg):
-        pass
+        """Output from AI - render as markdown."""
+        if self.pretty and msg:
+            console.print(Markdown(msg))
+        else:
+            console.print(msg)
 
     def assistant_output(self, msg, pretty=None):
-        print(msg)
+        """Assistant output - render as markdown."""
+        if pretty is None:
+            pretty = self.pretty
+        
+        if pretty and msg:
+            console.print(Markdown(msg))
+        else:
+            console.print(msg)
 
     def llm_started(self):
         pass

@@ -11,6 +11,10 @@ from aider.llm_client import (
     AnthropicExceptions,
 )
 from aider.utils import format_content
+from rich.live import Live
+from rich.text import Text
+from aider.ui.console import console
+from aider.ui.markdown import Markdown
 
 
 class StreamHandler:

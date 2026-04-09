@@ -33,6 +33,7 @@ dependencies = [
     "mcp>=1.6.0",
     "jsonschema>=4.25.0",
     # UI
+    "rich>=14.1.0",
     "pillow>=11.3.0",
     # Network
     "httpx>=0.28.1",
