@@ -3,10 +3,17 @@
 import json
 
 
-def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
+def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False, provider="anthropic"):
     """Create a Coder instance with mocked model."""
     from aider.di import create_coder
     from aider.io import InputOutput
+
+    if provider == "openai":
+        from aider.llm.openai_exceptions import OpenAIExceptions
+        _get_exceptions = lambda self: OpenAIExceptions()
+    else:
+        from aider.llm.exceptions import AnthropicExceptions
+        _get_exceptions = lambda self: AnthropicExceptions()
 
     mock_model = type("MockModel", (), {
         "name": "test-model",
@@ -17,6 +24,7 @@ def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
         "token_count": lambda self, x: 100,
         "cache_control": False,
         "edit_format": "whole",
+        "_get_exceptions": _get_exceptions,
     })()
     io = InputOutput()
     coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path), dry_run=dry_run)
@@ -28,9 +36,10 @@ def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
 
 
 def _make_tool_call(name, args_dict, call_id="call_1"):
-    """Create a mock tool call object."""
+    """Create a mock tool call object mimicking an OpenAI SDK tool call."""
     return type("ToolCall", (), {
         "id": call_id,
+        "type": "function",
         "function": type("Function", (), {
             "name": name,
             "arguments": json.dumps(args_dict),
@@ -38,30 +47,32 @@ def _make_tool_call(name, args_dict, call_id="call_1"):
     })()
 
 
-def _make_tool_call_response(tool_calls):
-    """Create a fake LLM response wrapping tool calls."""
+def _make_openai_completion(tool_calls, content=None, usage=None, finish_reason="tool_calls"):
+    """Create a realistic OpenAI SDK-like completion object."""
     msg = type("Message", (), {
+        "content": content,
         "tool_calls": tool_calls,
-        "content": None,
-        "to_dict": lambda self=None: {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.function.name,
-                        "arguments": tc.function.arguments,
-                    },
-                }
-                for tc in tool_calls
-            ],
-        },
     })()
-    return type("Response", (), {
-        "choices": [type("Choice", (), {"message": msg})()]
+    choice = type("Choice", (), {
+        "message": msg,
+        "finish_reason": finish_reason,
     })()
+    comp = type("Completion", (), {
+        "choices": [choice],
+        "usage": usage,
+    })()
+    return comp
+
+
+def _make_tool_call_response(tool_calls):
+    """Create an AdapterCompletion by routing through adapt_openai_response().
+
+    Exercises the real adapter layer so that tool-processor tests catch
+    adapter bugs (dropped fields, mangled finish_reason, etc.).
+    """
+    from aider.llm.openai_adapters import adapt_openai_response
+    completion = _make_openai_completion(tool_calls)
+    return adapt_openai_response(completion)
 
 
 def _apply_tool_calls(coder, tool_calls):

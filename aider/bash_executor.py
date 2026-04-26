@@ -70,10 +70,10 @@ class BashExecutor(CommandExecutor):
     def view_history(self, index: int = -1) -> str:
         """View command from local bash history."""
         return self.view_log(index)
-    
+
     def search_history(self, pattern: str) -> str:
         """Search local bash history."""
-        return self.search_history(pattern)
+        return CommandExecutor.search_history(self, pattern)
 
 
 def get_bash_tool() -> dict:

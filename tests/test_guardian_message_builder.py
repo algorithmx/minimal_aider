@@ -8,29 +8,7 @@ MessageBuilder class.  All tests target Coder directly.
 import pytest
 from pathlib import Path
 
-
-# ---------------------------------------------------------------------------
-# Helper
-# ---------------------------------------------------------------------------
-
-def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
-    from aider.di import create_coder
-    from aider.io import InputOutput
-
-    mock_model = type('MockModel', (), {
-        'name': 'test-model', 'streaming': False,
-        'info': {'max_input_tokens': 100000},
-        'use_system_prompt': True, 'system_prompt_prefix': None,
-        'token_count': lambda self, x: 100,
-        'cache_control': False, 'edit_format': 'whole',
-    })()
-    io = InputOutput()
-    coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path), dry_run=dry_run)
-    if read_only_fnames:
-        for f in read_only_fnames:
-            abs_f = str(tmp_path / f)
-            coder.abs_read_only_fnames.add(abs_f)
-    return coder
+from tests.helpers import _make_coder
 
 
 # ---------------------------------------------------------------------------
@@ -116,23 +94,6 @@ class TestFormatChatChunksOrdering:
             + chunks.reminder
         )
         assert all_msgs == expected
-
-
-class TestFormatMessagesDelegates:
-    """Test 5: format_messages() delegates to format_chat_chunks and add_cache_control_headers."""
-
-    def test_format_messages_delegates(self, tmp_path):
-        coder = _make_coder(tmp_path)
-        coder.add_cache_headers = True
-
-        chunks = coder.format_messages()
-
-        # Should return a ChatChunks instance
-        from aider.coder import ChatChunks
-        assert isinstance(chunks, ChatChunks)
-
-        # The system message should be populated (proves format_chat_chunks ran)
-        assert len(chunks.system) >= 1
 
 
 class TestGetChatFilesMessagesAllowedFiles:

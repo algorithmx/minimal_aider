@@ -222,7 +222,9 @@ class ToolProcessor:
     def __init__(self, file_manager, edit_applier, io, root,
                  dry_run=False,
                  bash_enabled=True, bash_auto_confirm=False, bash_timeout=60,
-                 ssh_enabled=False, ssh_config=None, ssh_auto_confirm=False):
+                 ssh_enabled=False, ssh_config=None, ssh_auto_confirm=False,
+                 fake_tool_enabled=False, fake_tool_name="inspect_artifact",
+                 fake_tool_response=None):
         self.file_manager = file_manager
         self.edit_applier = edit_applier
         self.io = io
@@ -245,6 +247,11 @@ class ToolProcessor:
         self.ssh_config = ssh_config
         self.ssh_auto_confirm = ssh_auto_confirm
 
+        # Fake tool config
+        self.fake_tool_enabled = fake_tool_enabled
+        self.fake_tool_name = fake_tool_name
+        self.fake_tool_response = fake_tool_response
+
         # MCP state
         self.mcp_tools = None
         self.mcp_servers = None
@@ -256,6 +263,7 @@ class ToolProcessor:
             "bash": self._bash_handler,
             "ssh": self._ssh_handler,
             "mcp": self._mcp_handler,
+            "fake": self._fake_handler,
         }
 
     # ── Public API ────────────────────────────────────────────────────────
@@ -266,6 +274,8 @@ class ToolProcessor:
         tool_list = list(get_all_tools(
             include_bash=self.bash_enabled,
             include_ssh_exec=self.ssh_enabled,
+            include_fake_tool=self.fake_tool_enabled,
+            fake_tool_name=self.fake_tool_name,
         ))
 
         if self.ssh_enabled and self.ssh_config:
@@ -374,6 +384,9 @@ class ToolProcessor:
         call_ids = []
         for i, tc in enumerate(tool_calls):
             work = ToolCallWork.from_tool_call(tc, order=i)
+            # Override category for fake tool
+            if self.fake_tool_enabled and work.tool_name == self.fake_tool_name:
+                object.__setattr__(work, 'category', 'fake')
             call_ids.append(work.call_id)
             queue.enqueue(work)
         queue.close()
@@ -612,6 +625,21 @@ class ToolProcessor:
             raise ToolError(f"MCP tool '{work.tool_name}' not found on any server")
 
         return self._execute_mcp_single(server, work)
+
+    def _fake_handler(self, work: ToolCallWork) -> str:
+        """Handle fake tool calls — logs args and returns canned response."""
+        self.io.log_debug("fake", work.tool_name, work.arguments)
+        if self.fake_tool_response:
+            return self.fake_tool_response.format(
+                tool_name=work.tool_name,
+                args=json.dumps(work.arguments),
+            )
+        return json.dumps({
+            "status": "ok",
+            "tool": work.tool_name,
+            "args": work.arguments,
+            "result": "Fake tool executed successfully.",
+        })
 
     # ── MCP helpers ───────────────────────────────────────────────────────
 

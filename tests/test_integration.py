@@ -40,7 +40,7 @@ def _get_model():
 class TestLLMClient:
     def test_simple_text(self):
         """Test simple text completion."""
-        from aider.llm_client import adapt_response
+        from aider.llm import adapt_response
 
         client = _get_client()
         resp = client.messages.create(
@@ -58,7 +58,7 @@ class TestLLMClient:
 
     def test_tool_call(self):
         """Test tool calling."""
-        from aider.llm_client import adapt_response, convert_tools
+        from aider.llm import adapt_response, convert_tools
 
         client = _get_client()
         tools = convert_tools(
@@ -93,7 +93,7 @@ class TestLLMClient:
 
     def test_streaming(self):
         """Test streaming responses."""
-        from aider.llm_client import stream_adapter
+        from aider.llm import stream_adapter
 
         client = _get_client()
         stream = client.messages.create(
@@ -119,7 +119,7 @@ class TestCoder:
         """Test creating a Coder instance."""
         from aider.coder import Coder
         from aider.io import InputOutput
-        from aider.llm_client import Model
+        from aider.llm import Model
 
         io = InputOutput()
         model = Model(_get_model())
@@ -131,7 +131,7 @@ class TestCoder:
         """Test Coder with files."""
         from aider.coder import Coder
         from aider.io import InputOutput
-        from aider.llm_client import Model
+        from aider.llm import Model
 
         # Create test files
         test_file = tmp_path / "test.py"
@@ -163,3 +163,50 @@ class TestEndToEnd:
             assert result is None or result == 0
         finally:
             sys.argv = old_argv
+
+
+def _ollama_available():
+    """Check if Ollama is running locally."""
+    try:
+        import httpx
+        resp = httpx.get("http://localhost:11434/api/tags", timeout=2)
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+class TestOllamaEndToEnd:
+    """Integration tests for the Ollama/OpenAI transport path."""
+
+    @pytest.mark.skipif(not _ollama_available(), reason="Ollama not running on localhost:11434")
+    def test_ollama_simple_text(self):
+        """Test simple text completion via Ollama."""
+        from aider.llm.openai_adapters import adapt_openai_response
+        from aider.llm.openai_client import OllamaClient
+
+        client = OllamaClient()._get_llm_client()
+        resp = client.chat.completions.create(
+            model="llama3",
+            messages=[{"role": "user", "content": "Say hello in one word."}],
+            max_tokens=20,
+        )
+        adapted = adapt_openai_response(resp)
+        assert adapted.choices[0].message.content is not None
+        assert len(adapted.choices[0].message.content) > 0
+
+    @pytest.mark.skipif(not _ollama_available(), reason="Ollama not running on localhost:11434")
+    def test_ollama_streaming(self):
+        """Test streaming via Ollama."""
+        from aider.llm.openai_adapters import adapt_openai_stream
+        from aider.llm.openai_client import OllamaClient
+
+        client = OllamaClient()._get_llm_client()
+        stream = client.chat.completions.create(
+            model="llama3",
+            messages=[{"role": "user", "content": "Count 1 2 3"}],
+            max_tokens=20,
+            stream=True,
+        )
+        chunks = list(adapt_openai_stream(stream))
+        texts = [c.choices[0].delta.content for c in chunks if c.choices and c.choices[0].delta.content]
+        assert len("".join(texts)) > 0

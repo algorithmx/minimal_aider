@@ -10,43 +10,7 @@ from pathlib import Path
 
 import pytest
 
-
-# ---------------------------------------------------------------------------
-# Helper
-# ---------------------------------------------------------------------------
-
-
-def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
-    """Create a Coder instance with a mock model, rooted at *tmp_path*."""
-    from aider.di import create_coder
-    from aider.io import InputOutput
-
-    mock_model = type("MockModel", (), {
-        "name": "test-model",
-        "streaming": False,
-        "info": {"max_input_tokens": 100000},
-        "use_system_prompt": True,
-        "system_prompt_prefix": None,
-        "token_count": lambda self, x: 100,
-        "cache_control": False,
-        "edit_format": "whole",
-    })()
-
-    io = InputOutput()
-    coder = create_coder(
-        main_model=mock_model,
-        io=io,
-        fnames=fnames or [],
-        root=str(tmp_path),
-        dry_run=dry_run,
-    )
-
-    if read_only_fnames:
-        for f in read_only_fnames:
-            abs_f = str(tmp_path / f)
-            coder.abs_read_only_fnames.add(abs_f)
-
-    return coder
+from tests.helpers import _make_coder
 
 
 # ===================================================================
@@ -151,17 +115,6 @@ class TestReadOnlyFnamesInitialization:
         coder = _make_coder(tmp_path, read_only_fnames=["x.py"])
 
         assert str(tmp_path / "x.py") in coder.abs_read_only_fnames
-
-    def test_read_only_fnames_missing_warns(self, tmp_path, capsys):
-        """Non-existent read-only file triggers warning, not added."""
-        coder = _make_coder(tmp_path)
-        # Manually trigger the init logic for missing read-only
-        coder.io.tool_warning(
-            f"Error: Read-only file {'missing.py'} does not exist. Skipping."
-        )
-        captured = capsys.readouterr()
-        assert "missing.py" in captured.err or "missing.py" in captured.out
-
 
 # ===================================================================
 # 5. get_abs_fnames_content
@@ -296,19 +249,25 @@ class TestFileListingMethods:
         assert result == {str(f)}
 
     def test_get_addable_relative_files(self, tmp_path):
-        """Always returns empty list (no git repo discovery)."""
+        """Always returns empty list — no git repo discovery is implemented."""
         coder = _make_coder(tmp_path)
+        assert coder.get_addable_relative_files() == []
+        # Even with files present, returns empty (by design)
+        f = tmp_path / "x.py"
+        f.write_text("x")
         assert coder.get_addable_relative_files() == []
 
     def test_get_all_relative_files(self, tmp_path):
-        """Delegates to get_inchat_relative_files."""
+        """Returns the same set of files as get_inchat_relative_files."""
         f = tmp_path / "delegated.py"
         f.write_text("")
 
         coder = _make_coder(tmp_path)
         coder.abs_fnames.add(str(f))
 
-        assert coder.get_all_relative_files() == coder.get_inchat_relative_files()
+        expected = coder.get_inchat_relative_files()
+        assert coder.get_all_relative_files() == expected
+        assert str(f.name) in expected
 
 
 # ===================================================================

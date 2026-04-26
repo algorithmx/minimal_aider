@@ -41,6 +41,12 @@ pillow==11.3.0
 
 # === NETWORK (Required for API calls) ===
 
+# OpenAI SDK (for Ollama / OpenAI-compatible APIs)
+openai==1.99.1
+
+# Anthropic SDK (for Claude API)
+anthropic==0.52.0
+
 # HTTP requests
 requests==2.32.4
 
@@ -86,9 +92,6 @@ importlib-resources==6.5.2
 
 # Google AI support
 # google-generativeai==0.8.5
-
-# OpenAI support
-# openai==1.99.1
 
 # Voice features
 # sounddevice==0.5.2

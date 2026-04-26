@@ -9,33 +9,7 @@ import pytest
 
 from aider.coder import FinishReasonLength
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _make_coder(tmp_path, fnames=None):
-    from aider.di import create_coder
-    from aider.io import InputOutput
-
-    mock_model = type(
-        "MockModel",
-        (),
-        {
-            "name": "test-model",
-            "streaming": False,
-            "info": {"max_input_tokens": 100000},
-            "use_system_prompt": True,
-            "system_prompt_prefix": None,
-            "token_count": lambda self, x: 100,
-            "cache_control": False,
-            "edit_format": "whole",
-        },
-    )()
-    io = InputOutput()
-    coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path))
-    return coder
+from tests.helpers import _make_coder
 
 
 # ---------------------------------------------------------------------------
@@ -51,8 +25,7 @@ class TestSendMessageNoToolCalls:
 
         def mock_send(messages):
             coder.multi_response_content = "mock response"
-            return
-            yield  # make it a generator
+            yield from []
 
         monkeypatch.setattr(coder, "send", mock_send)
 
@@ -78,8 +51,7 @@ class TestSendMessageWithToolCalls:
             send_calls[0] += 1
             coder.partial_response_content = f"response {send_calls[0]}"
             coder.partial_response_tool_call = []
-            return
-            yield
+            yield from []
 
         process_calls = [0]
 
@@ -114,8 +86,7 @@ class TestSendMessageToolCallLimit:
 
         def mock_send(messages):
             coder.multi_response_content = "mock response"
-            return
-            yield
+            yield from []
 
         monkeypatch.setattr(coder, "send", mock_send)
 
@@ -124,8 +95,8 @@ class TestSendMessageToolCallLimit:
         captured = capsys.readouterr()
         combined = captured.out + captured.err
         assert "Reached maximum of 3 tool calls" in combined
-        # Loop should have broken after warning
-        assert coder.num_tool_calls == 0  # reset after warning
+        # Counter is reset and loop breaks after warning
+        assert coder.num_tool_calls == 0
 
 
 class TestSendMessageExhausted:
@@ -187,8 +158,7 @@ class TestSendMessageWantsToContinue:
             else:
                 coder.multi_response_content = "done reading"
             coder.partial_response_tool_call = []
-            return
-            yield
+            yield from []
 
         process_calls = [0]
 

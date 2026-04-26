@@ -42,6 +42,8 @@ from aider.slash_command_handler import SlashCommandHandler
 from aider.agentic_loop import AgenticLoop, FinishReasonLength
 
 from aider.dump import dump  # noqa: F401
+from aider.shell_cmd_parser import extract_shell_commands
+from aider.bash_executor import BashExecutor
 
 
 class UnknownEditFormat(ValueError):
@@ -215,6 +217,8 @@ class Coder:
         self.partial_response_content = ""
         self.partial_response_tool_call = []
         self.multi_response_content = ""
+        self.suggest_shell_commands = True
+        self.shell_commands = []
 
         # Process allowed_fnames (files specified on CLI - allowed but not auto-added to context)
         all_allowed = (fnames or []) + (allowed_fnames or [])
@@ -561,6 +565,52 @@ class Coder:
 
     def _cmd_help(self):
         return self.slash_command_handler._cmd_help()
+
+    def run_shell_commands(self):
+        """Extract and execute shell commands suggested in the LLM response."""
+        if not self.suggest_shell_commands:
+            return ""
+
+        self.shell_commands = extract_shell_commands(self.partial_response_content)
+        if not self.shell_commands:
+            return ""
+
+        done = set()
+        accumulated = ""
+        for command_block in self.shell_commands:
+            # Filter comment lines, keep non-empty commands
+            lines = command_block.strip().splitlines()
+            commands = [l.strip() for l in lines if l.strip() and not l.strip().startswith("#")]
+            if not commands:
+                continue
+
+            command_text = "\n".join(commands)
+            if command_text in done:
+                continue
+            done.add(command_text)
+
+            # Confirm execution
+            if not self.io.confirm_ask(
+                "Run shell command?" if len(commands) == 1 else "Run shell commands?",
+                subject=command_text,
+            ):
+                continue
+
+            # Execute each command in the block
+            block_output = ""
+            executor = BashExecutor(self.io, root=str(self.root), require_confirmation=False)
+            for cmd in commands:
+                output = executor.execute(cmd)
+                if output:
+                    block_output += f"{output}\n"
+
+            # Ask to add output to chat
+            if block_output.strip() and self.io.confirm_ask(
+                "Add command output to chat?"
+            ):
+                accumulated += block_output
+
+        return accumulated
 
     def keyboard_interrupt(self):
         """Handle keyboard interrupt."""

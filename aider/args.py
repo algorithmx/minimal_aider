@@ -231,4 +231,24 @@ def get_parser():
         help="Directory for SSH control sockets (default: ~/.ssh/controlmasters/%%r@%%h:%%p)",
     )
 
+    # Fake tool settings
+    parser.add_argument(
+        "--enable-fake-tool",
+        action="store_true",
+        help="Enable fake/configurable tool (default: off)",
+        default=False,
+    )
+    parser.add_argument(
+        "--fake-tool-name",
+        metavar="NAME",
+        default="inspect_artifact",
+        help="Name for the fake tool (default: inspect_artifact)",
+    )
+    parser.add_argument(
+        "--fake-tool-response",
+        metavar="TEXT",
+        default=None,
+        help="Canned response template for the fake tool (default: auto)",
+    )
+
     return parser

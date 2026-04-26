@@ -73,7 +73,7 @@ DANGEROUS_PATTERNS = [
     (r'dd\s+if=', "disk write operation"),
     (r'mkfs', "filesystem creation"),
     (r'>\s*/dev/[sh]d[a-z]', "raw device write"),
-    (r':\s*\)\s*\{\s*:\s*:\s*};', "fork bomb"),
+    (r':\(\)\s*\{[^}]*\}\s*;', "fork bomb"),
     (r'curl\s+.*\|\s*sh', "pipe from network to shell"),
     (r'curl\s+.*\|\s*bash', "pipe from network to bash"),
     (r'wget\s+.*\|\s*sh', "pipe from network to shell"),
@@ -137,11 +137,13 @@ class CommandExecutor(ABC):
         # Get user confirmation
         if self.require_confirmation:
             if not self._confirm_command(command, is_dangerous):
-                return self._format_result(
+                result = self._format_result(
                     output="Command rejected by user",
                     exit_code=-1,
                     command=command
                 )
+                self._session.add(command, result, -1, self.environment_name)
+                return result
         
         # Execute
         result = self._execute_raw(command, timeout)
@@ -210,7 +212,7 @@ class CommandExecutor(ABC):
         if truncated:
             parts.append(f"\n... [output truncated at {self.MAX_OUTPUT_LENGTH} chars]")
         
-        return "\n".join(parts) if parts[1:] else f"[{self.environment_name}] (no output)"
+        return "\n".join(parts)
     
     def _format_error(self, message: str) -> str:
         """Format error message."""

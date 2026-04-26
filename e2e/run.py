@@ -108,6 +108,10 @@ def run_task(task_dir, meta, env, model=None, keep_tmp=False):
             "--auto-confirm-bash",
             "--no-stream",
         ]
+
+        # Add provider if specified (for Ollama / OpenAI-compatible endpoints)
+        if meta.get("provider"):
+            aider_args.extend(["--provider", meta["provider"]])
         for f in files_to_add:
             aider_args.append(str(workdir / f))
 
@@ -125,13 +129,17 @@ def run_task(task_dir, meta, env, model=None, keep_tmp=False):
 
         # 3. Run the agent
         t0 = time.time()
+        task_env = {**env, "NO_COLOR": "1"}
+        # Apply per-task env overrides (e.g. for Ollama)
+        for k, v in meta.get("env", {}).items():
+            task_env[k] = v
         try:
             result = subprocess.run(
                 aider_args,
                 capture_output=True, text=True,
                 timeout=meta.get("timeout", 120),
                 cwd=str(workdir),
-                env={**env, "NO_COLOR": "1"},
+                env=task_env,
             )
         except subprocess.TimeoutExpired:
             return {

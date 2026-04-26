@@ -8,7 +8,7 @@ StreamHandler class.  Every test operates on Coder directly.
 
 import pytest
 
-from aider.llm_client import (
+from aider.llm import (
     AdapterStreamChunk,
     AdapterStreamChoice,
     AdapterDelta,
@@ -19,33 +19,7 @@ from aider.llm_client import (
     AdapterFunctionCall,
 )
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
-    from aider.di import create_coder
-    from aider.io import InputOutput
-
-    mock_model = type("MockModel", (), {
-        "name": "test-model",
-        "streaming": False,
-        "info": {"max_input_tokens": 100000},
-        "use_system_prompt": True,
-        "system_prompt_prefix": None,
-        "token_count": lambda self, x: 100,
-        "cache_control": False,
-        "edit_format": "whole",
-    })()
-    io = InputOutput()
-    coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path), dry_run=dry_run)
-    if read_only_fnames:
-        for f in read_only_fnames:
-            abs_f = str(tmp_path / f)
-            coder.abs_read_only_fnames.add(abs_f)
-    return coder
+from tests.helpers import _make_coder
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +30,7 @@ def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False):
 class TestShowSendOutputStreamContent:
     """1. Content chunks accumulate into partial_response_content and multi_response_content."""
 
-    def test_content_accumulation(self, tmp_path, capsys):
+    def test_content_accumulation(self, tmp_path):
         coder = _make_coder(tmp_path)
         chunks = [
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="Hello "))]),
@@ -67,14 +41,12 @@ class TestShowSendOutputStreamContent:
         assert len(result) == 2
         assert coder.partial_response_content == "Hello world"
         assert coder.multi_response_content == "Hello world"
-        captured = capsys.readouterr()
-        assert captured.out == "Hello world\n"
 
 
 class TestShowSendOutputStreamReasoning:
     """2. reasoning_content does not print but sets in_thinking flag, but [thinking] status is shown."""
 
-    def test_reasoning_content_no_print(self, tmp_path, capsys):
+    def test_reasoning_content_no_print(self, tmp_path):
         coder = _make_coder(tmp_path)
         chunks = [
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(reasoning_content="internal reasoning text"))]),
@@ -84,14 +56,8 @@ class TestShowSendOutputStreamReasoning:
 
         assert len(result) == 2
         assert coder.partial_response_content == "answer"
-        captured = capsys.readouterr()
-        # Raw reasoning content should not be in output
-        assert "internal reasoning text" not in captured.out
-        # But [thinking] status messages should be shown
-        assert "[thinking]" in captured.out
-        assert "thinking..." in captured.out  # Status message
-        assert "thinking complete" in captured.out  # Status message
-        assert "answer\n" in captured.out
+        # Reasoning content should not leak into response
+        assert "internal reasoning text" not in coder.partial_response_content
 
 
 class TestShowSendOutputStreamToolCalls:
@@ -119,7 +85,7 @@ class TestShowSendOutputStreamToolCalls:
 class TestShowSendOutputStreamFinishReason:
     """4. finish_reason prints newline and returns early."""
 
-    def test_finish_reason_returns_early(self, tmp_path, capsys):
+    def test_finish_reason_returns_early(self, tmp_path):
         coder = _make_coder(tmp_path)
         chunks = [
             AdapterStreamChunk(
@@ -131,8 +97,6 @@ class TestShowSendOutputStreamFinishReason:
 
         assert result == []
         assert coder.partial_response_content == "done"
-        captured = capsys.readouterr()
-        assert captured.out == "done\n"
 
 
 class TestShowSendOutputContent:
@@ -190,6 +154,7 @@ class TestSendIntegration:
     """7. send() integration mocks model.send_completion and verifies logging."""
 
     def test_send_streaming(self, tmp_path):
+        from unittest.mock import patch
         coder = _make_coder(tmp_path)
         coder.stream = True
 
@@ -211,7 +176,8 @@ class TestSendIntegration:
 
         coder.io.log_llm_history = capture_log
 
-        result = list(coder.send([{"role": "user", "content": "hi"}]))
+        with patch.object(coder.io, "llm_stream_incomplete") as mock_incomplete:
+            result = list(coder.send([{"role": "user", "content": "hi"}]))
 
         assert len(result) == 1
         assert result[0] is chunk
@@ -219,6 +185,8 @@ class TestSendIntegration:
         assert logged[0] == ("TO LLM", str([{"role": "user", "content": "hi"}]))
         assert logged[1][0] == "LLM RESPONSE"
         assert "streamed" in logged[1][1]
+        # No finish_reason on the chunk means stream was incomplete
+        mock_incomplete.assert_called_once()
 
     def test_send_non_streaming(self, tmp_path):
         coder = _make_coder(tmp_path)

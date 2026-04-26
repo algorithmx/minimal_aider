@@ -38,6 +38,7 @@ dependencies = [
     # Network
     "httpx>=0.28.1",
     "python-dotenv>=1.1.1",
+    "openai>=1.99.1",
     # Data
     "pyyaml>=6.0.2",
     "importlib-resources>=6.5.2",

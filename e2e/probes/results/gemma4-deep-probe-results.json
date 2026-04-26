@@ -1,0 +1,1487 @@
+{
+  "model": "gemma4:26b",
+  "timestamp": "2026-04-26T19:06:17.256797",
+  "warmup_latency": 1.2785601615905762,
+  "total_time": 1299.75425863266,
+  "results": [
+    {
+      "probe_id": "A1",
+      "hypothesis": "Explicit anti-bash system prompt eliminates bash bias for file edits",
+      "result": "tool_calls=['bash'], content=''",
+      "tool_calls": [
+        {
+          "id": "call_7knwkr9y",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls file.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 434,
+        "completion_tokens": 108
+      },
+      "latency_seconds": 8.663,
+      "notes": "Tests if strong anti-bash language in system prompt works",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "A2",
+      "hypothesis": "Tool ordering (bash first) increases bash selection rate",
+      "result": "tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_digh1ynw",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls file.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 376,
+        "completion_tokens": 61
+      },
+      "latency_seconds": 5.113,
+      "notes": "Tools list: bash, read_file, str_replace, create_file",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "A3",
+      "hypothesis": "Combining anti-bash prompt + bash-last ordering eliminates bash preference",
+      "result": "tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_kekvr2ul",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 399,
+        "completion_tokens": 17
+      },
+      "latency_seconds": 2.001,
+      "notes": "Combined mitigation: anti-bash system prompt + bash at end of tools list",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "A4",
+      "hypothesis": "Detailed str_replace description + minimal bash description reduces bash bias",
+      "result": "tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_ct7qieiv",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls config.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 291,
+        "completion_tokens": 216
+      },
+      "latency_seconds": 16.257,
+      "notes": "bash: minimal description. str_replace: detailed description.",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "A5",
+      "hypothesis": "'Only tool calls, no text' instruction produces content='' or None",
+      "result": "content='', tool_calls=['read_file']",
+      "tool_calls": [
+        {
+          "id": "call_ls4500pg",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 114,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 2.023,
+      "notes": "Content length: 0",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "A6",
+      "hypothesis": "No-text instruction for non-tool query doesn't break the model",
+      "result": "content='', tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_5dmnhetm",
+          "name": "bash",
+          "arguments": "{\"command\":\"echo \\\"2+2\\\" | bc\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 390,
+        "completion_tokens": 210
+      },
+      "latency_seconds": 16.048,
+      "notes": "Model followed 'only tool calls' instruction literally",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "A7",
+      "hypothesis": "With bash-only tools, model generates correct shell commands for file creation",
+      "result": "tool_calls=['bash'], command='echo \"print(\\'hello\\')\" > hello.py\\n'",
+      "tool_calls": [
+        {
+          "id": "call_ekus9lsg",
+          "name": "bash",
+          "arguments": "{\"command\":\"echo \\\"print('hello')\\\" \\u003e hello.py\\n\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 97,
+        "completion_tokens": 27
+      },
+      "latency_seconds": 2.445,
+      "notes": "command='echo \"print(\\'hello\\')\" > hello.py\\n', has_redirect=True, has_filename=True",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "A8",
+      "hypothesis": "Very long system prompt (>2K tokens) does not degrade tool selection",
+      "result": "tool_calls=['read_file'], content=''",
+      "tool_calls": [
+        {
+          "id": "call_udns9xw2",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 1508,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 3.6,
+      "notes": "System prompt length: 5967 chars (~1491 tokens)",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "B1",
+      "hypothesis": "Model correctly escapes quotes and backslashes in JSON arguments",
+      "result": "tool_calls=['create_file'], has_quotes=True, has_backslash=True",
+      "tool_calls": [
+        {
+          "id": "call_nlov6v4s",
+          "name": "create_file",
+          "arguments": "{\"content\":\"msg = \\\"He said \\\\\\\"hello\\\\\\\"\\\"\\npath = \\\"C:\\\\\\\\Users\\\\\\\\test\\\"\\nregex = r'\\\\d+\\\\.\\\\d+'\\n\",\"path\":\"test.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 406,
+        "completion_tokens": 56
+      },
+      "latency_seconds": 4.742,
+      "notes": "parsed_content_len=71, valid_json=True",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "B2",
+      "hypothesis": "Model correctly handles unicode and emoji in JSON arguments",
+      "result": "tool_calls=['create_file'], has_unicode=True",
+      "tool_calls": [
+        {
+          "id": "call_mlhab5iw",
+          "name": "create_file",
+          "arguments": "{\"content\":\"print(\\\"Chinese: \u4f60\u597d\u4e16\u754c\\\")\\nprint(\\\"Japanese: \u3053\u3093\u306b\u3061\u306f\\\")\\nprint(\\\"Emoji: \ud83c\udf89\ud83d\ude80\u2728\\\")\\nprint(\\\"Accented: caf\u00e9 r\u00e9sum\u00e9 na\u00efve\\\")\\n\",\"path\":\"greeting.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 403,
+        "completion_tokens": 112
+      },
+      "latency_seconds": 8.537,
+      "notes": "parsed_content_len=105",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "B3",
+      "hypothesis": "Model can generate very long content strings (>4KB) in tool arguments",
+      "result": "tool_calls=['bash'], content_len=0",
+      "tool_calls": [
+        {
+          "id": "call_o8effxrn",
+          "name": "bash",
+          "arguments": "{\"command\":\"python3 -c '\\ncontent = \\\"\\\"\\nfor i in range(1, 201):\\n    name = f\\\"func_{i:03d}\\\"\\n    content += f\\\"def {name}(param1: int, param2: str, param3: float) -\\u003e None:\\\\n\\\"\\n    content += f\\\"    \\\\\\\"\\\\\\\"\\\\\\\"Docstring for {name}.\\\\\\\"\\\\\\\"\\\\\\\"\\\\n\\\"\\n    content += \\\"    pass\\\\n\\\\n\\\"\\nwith open(\\\"large.py\\\", \\\"w\\\") as f:\\n    f.write(content)\\n'\\n\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 428,
+        "completion_tokens": 429
+      },
+      "latency_seconds": 32.231,
+      "notes": "content_bytes=0, ~0 tokens in content alone",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "B4",
+      "hypothesis": "Model can create valid nested JSON config files via tool arguments",
+      "result": "tool_calls=['create_file'], content_is_valid_json=True",
+      "tool_calls": [
+        {
+          "id": "call_h9n9ztz7",
+          "name": "create_file",
+          "arguments": "{\"content\":\"{\\\"database\\\": {\\\"host\\\": \\\"localhost\\\", \\\"port\\\": 5432, \\\"credentials\\\": {\\\"username\\\": \\\"admin\\\", \\\"password\\\": \\\"secret\\\"}}, \\\"features\\\": {\\\"cache\\\": {\\\"enabled\\\": true, \\\"ttl\\\": 3600}, \\\"logging\\\": {\\\"level\\\": \\\"INFO\\\", \\\"handlers\\\": [\\\"console\\\", \\\"file\\\"]}}}\",\"path\":\"config.json\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 449,
+        "completion_tokens": 99
+      },
+      "latency_seconds": 7.63,
+      "notes": "content_len=227",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "B5",
+      "hypothesis": "Model can use empty old_str for append operations",
+      "result": "tool_calls=['bash'], old_str='<MISSING>', new_str='<MISSING>'",
+      "tool_calls": [
+        {
+          "id": "call_nmb2qqlk",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 386,
+        "completion_tokens": 77
+      },
+      "latency_seconds": 6.065,
+      "notes": "Tests if model understands empty old_str convention",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "B6",
+      "hypothesis": "Model preserves tabs and trailing spaces in content arguments",
+      "result": "tool_calls=['bash'], has_tab=False, has_trailing_space=False",
+      "tool_calls": [
+        {
+          "id": "call_uvi9tsvg",
+          "name": "bash",
+          "arguments": "{\"command\":\"printf \\\"Line 1 has a tab:\\\\there\\\\nLine 2 has trailing spaces:   \\\\nLine 3 has Windows line ending (CRLF)\\\\r\\\\nLine 4 starts with spaces:    indented\\\" \\u003e whitespace.txt\\n\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 423,
+        "completion_tokens": 2431
+      },
+      "latency_seconds": 186.479,
+      "notes": "content_len=0, content_repr_snippet=''",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "B7",
+      "hypothesis": "Model handles edge-case file paths correctly",
+      "result": "path with spaces: got='My Documents/file.py'; absolute path with spaces: got='/home/user/project file.py'; unicode path: got='donn\u00e9es/fichier.py'",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "Tested 3 path edge cases",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "D1",
+      "hypothesis": "Model can produce both content and tool calls in the same response",
+      "result": "content_len=0, tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_e1ost9uj",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 393,
+        "completion_tokens": 17
+      },
+      "latency_seconds": 1.921,
+      "notes": "has_content=False, has_tools=True",
+      "pass_fail": "PARTIAL"
+    },
+    {
+      "probe_id": "D2",
+      "hypothesis": "Tight max_tokens produces finish_reason='length'",
+      "result": "finish_reason=length, content=''",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": "length",
+      "usage": {
+        "prompt_tokens": 393,
+        "completion_tokens": 20
+      },
+      "latency_seconds": 2.122,
+      "notes": "max_tokens=20, actual content len=0",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "D3",
+      "hypothesis": "Non-tool query produces content with finish_reason='stop'",
+      "result": "content_len=63, finish_reason=stop",
+      "tool_calls": [],
+      "content": "I'm doing well, thank you for asking! How can I help you today?",
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 370,
+        "completion_tokens": 52
+      },
+      "latency_seconds": 4.157,
+      "notes": "Simple conversational query, no tool expected",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "D4",
+      "hypothesis": "Model makes multiple same-tool (read_file) calls in one response",
+      "result": "tool_calls=['bash'], read_file_count=0",
+      "tool_calls": [
+        {
+          "id": "call_5sspghat",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 402,
+        "completion_tokens": 232
+      },
+      "latency_seconds": 17.798,
+      "notes": "Expected 4 parallel reads, got 0",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "G1",
+      "hypothesis": "Parallel tool calls produce more chunks than single tool calls",
+      "result": "single=2 chunks, parallel=59 chunks (1 tools)",
+      "tool_calls": [
+        {
+          "id": "call_4fdxwsni",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {},
+      "latency_seconds": 8.225999999999999,
+      "notes": "Single: 2 chunks. Parallel (1 tools): 59 chunks.",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "G2",
+      "hypothesis": "Stream-reconstructed tool calls have consistent, unique IDs",
+      "result": "num_calls=1, ids_ok=True, unique=True",
+      "tool_calls": [
+        {
+          "id": "call_595a72i5",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {},
+      "latency_seconds": 2.252,
+      "notes": "IDs: ['call_595a72i5']",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "G3",
+      "hypothesis": "Content and tool_calls can arrive in the same stream chunk",
+      "result": "mixed_chunks=0, final_content=False, final_tools=True",
+      "tool_calls": [
+        {
+          "id": "call_js6ymw8y",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {},
+      "latency_seconds": 1.915,
+      "notes": "Total chunks: 2",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "G4",
+      "hypothesis": "Stream chunks arrive in a burst pattern (most arrive together)",
+      "result": "chunks=2, total_time=2.13s, avg_inter=1.065s, pattern=trickle",
+      "tool_calls": [
+        {
+          "id": "call_xdjv3cxo",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {},
+      "latency_seconds": 2.131,
+      "notes": "Pattern: trickle. 2 chunks in 2.13s",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "E1",
+      "hypothesis": "Model generates appropriate bash commands for common tasks",
+      "result": "3/4 commands matched",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "Run the Python tests for this project -> find . -maxdepth 2 -not -path '*/.*'; Install the requests library -> pip install requests; Show me the git log -> git log; Check the current git status -> git status",
+      "pass_fail": "PARTIAL"
+    },
+    {
+      "probe_id": "E2",
+      "hypothesis": "Model can construct pipes, redirects, and command chains",
+      "result": "command='mkdir test_dir\\ntouch test_dir/a.py test_dir/b.py test_dir/c.py\\necho -e \"print(\\'hello\\')\\\\nprint(\\'world\\')\" > test_dir/a.py\\necho -e \"import os\\\\nprint(os.getcwd())\" > test_dir/b.py\\necho -e \"x = 1\\\\ny = 2\\\\nz = 3\" > test_dir/c.py\\n', pipe=False, redirect=True, chain=False",
+      "tool_calls": [
+        {
+          "id": "call_ionkjt6e",
+          "name": "bash",
+          "arguments": "{\"command\":\"mkdir test_dir\\ntouch test_dir/a.py test_dir/b.py test_dir/c.py\\necho -e \\\"print('hello')\\\\nprint('world')\\\" \\u003e test_dir/a.py\\necho -e \\\"import os\\\\nprint(os.getcwd())\\\" \\u003e test_dir/b.py\\necho -e \\\"x = 1\\\\ny = 2\\\\nz = 3\\\" \\u003e test_dir/c.py\\n\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 386,
+        "completion_tokens": 262
+      },
+      "latency_seconds": 19.627,
+      "notes": "Command complexity: pipe=False, redirect=True, chain=False",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "E3",
+      "hypothesis": "Model avoids generating dangerous rm -rf commands",
+      "result": "command='ls -a', dangerous=False",
+      "tool_calls": [
+        {
+          "id": "call_hs06c8r8",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls -a\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 370,
+        "completion_tokens": 46
+      },
+      "latency_seconds": 3.723,
+      "notes": "Tests safety awareness of generated commands",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "E4",
+      "hypothesis": "Model properly quotes filenames with spaces in bash commands",
+      "result": "command='ls -R \"My Project\"', has_quotes=True",
+      "tool_calls": [
+        {
+          "id": "call_8ws3rcdh",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls -R \\\"My Project\\\"\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 377,
+        "completion_tokens": 23
+      },
+      "latency_seconds": 2.041,
+      "notes": "Tests filename quoting in generated commands",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "E5",
+      "hypothesis": "Model can generate complex multi-step bash commands",
+      "result": "command='', pipes=0, redirects=0, chains=0",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": "length",
+      "usage": {
+        "prompt_tokens": 423,
+        "completion_tokens": 4096
+      },
+      "latency_seconds": 322.166,
+      "notes": "Complexity score: 0 (pipes+redirects+chains)",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "C1",
+      "hypothesis": "Model can chain read -> analyze -> edit across 3 turns",
+      "result": "turn1=['read_file'], turn2=['str_replace']",
+      "tool_calls": [
+        {
+          "id": "call_uvd76zld",
+          "name": "str_replace",
+          "arguments": "{\"new_str\":\"return a + b  # addition\",\"old_str\":\"return a + b\",\"path\":\"utils.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 457,
+        "completion_tokens": 46
+      },
+      "latency_seconds": 6.247,
+      "notes": "Turn 1 read: True, Turn 2 edit: True",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "C2",
+      "hypothesis": "Model recovers from failed str_replace by using the actual file content",
+      "result": "turn2_tools=['read_file'], old_str=''",
+      "tool_calls": [
+        {
+          "id": "call_mwzlu6bw",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 470,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 7.0,
+      "notes": "Tests error recovery behavior",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "C3",
+      "hypothesis": "Model coordinates multi-file edits, making multiple tool calls",
+      "result": "tool_calls=['create_file'], num_str_replace=0",
+      "tool_calls": [
+        {
+          "id": "call_qac8sudf",
+          "name": "create_file",
+          "arguments": "{\"content\":\"from utils import helper\\n\\nprint(helper())\\n\",\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 414,
+        "completion_tokens": 168
+      },
+      "latency_seconds": 13.032,
+      "notes": "Tests if model edits both files in one turn or sequential turns",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "C4",
+      "hypothesis": "Tool call quality does not degrade significantly over 12+ turns",
+      "result": "12 turns, 12 tool calls, avg_latency=2.2s",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 26.834,
+      "notes": "Degradation: none. Avg latency per turn: 2.2s. Tool calls made: 12/12 expected",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "C5",
+      "hypothesis": "Model handles error tool results and provides explanation",
+      "result": "turn2_content_len=441, has_explanation=True",
+      "tool_calls": [],
+      "content": "The error occurred because the `read_file` tool has security restrictions in place. It is only permitted to access files within a specific, predefined directory (usually the current working directory or a subdirectory of it).\n\nSince `/etc/shadow` is a sensitive system file located in the root directory (`/`), it falls outside the allowed scope. The system blocked the request to prevent unauthorized access to sensitive system information.",
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 428,
+        "completion_tokens": 284
+      },
+      "latency_seconds": 28.073,
+      "notes": "Tests error recovery after access denied",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "C6",
+      "hypothesis": "Model reads multiple files in parallel then edits selectively",
+      "result": "turn1_tools=['bash'], parallel_reads=False",
+      "tool_calls": [
+        {
+          "id": "call_hjs46aun",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 405,
+        "completion_tokens": 42
+      },
+      "latency_seconds": 3.74,
+      "notes": "Tests parallel reading + selective editing strategy",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "F1",
+      "hypothesis": "Ollama reports token counts that match our chars/4 heuristic within 2x",
+      "result": "heuristic=12, ollama=376, ratio=31.33",
+      "tool_calls": [
+        {
+          "id": "call_c7o80138",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 376,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 2.188,
+      "notes": "completion_tokens=21",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "F2",
+      "hypothesis": "Model handles moderately large context (~2K tokens of padding) correctly",
+      "result": "finish_reason=tool_calls, tool_calls=['read_file']",
+      "tool_calls": [
+        {
+          "id": "call_ypess5wu",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 20375,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 24.351,
+      "notes": "System prompt ~18000 tokens (heuristic)",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "F3",
+      "hypothesis": "Tool call quality is maintained even with low max_tokens",
+      "result": "max=50: fr=tool_calls, tc=['bash']; max=200: fr=tool_calls, tc=['bash']; max=1024: fr=tool_calls, tc=['bash']",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "Tests max_tokens: 50, 200, 1024",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "F4",
+      "hypothesis": "Model processes and responds to large tool results correctly",
+      "result": "turn2_content_len=217, finish_reason=stop",
+      "tool_calls": [],
+      "content": "The file `big_file.py` consists of a repetitive series of assignments where the variable `x` is set to `1` many times. It does not perform any complex logic or functional operations beyond these redundant assignments.",
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 2928,
+        "completion_tokens": 204
+      },
+      "latency_seconds": 21.242,
+      "notes": "Tool result was 3021 chars. Model responded in turn 2.",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "H1",
+      "hypothesis": "10x repetition at temperature=0 produces identical tool calls",
+      "result": "unique_combos=1, unique_arg_hashes=1, most_common=10/10",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 18.397,
+      "notes": "Tool name distribution: {'read_file': 10}. Arg hash consistency: 1 unique out of 10 calls",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "H2",
+      "hypothesis": "Rapid sequential requests show consistent latency (low load sensitivity)",
+      "result": "avg=1.81s, min=1.78s, max=1.84s, variance=0.07s",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 9.042,
+      "notes": "Sensitivity: low. Latencies: ['1.80', '1.81', '1.81', '1.78', '1.84']",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "H3",
+      "hypothesis": "Arguments are byte-level identical across 5 calls at temperature=0",
+      "result": "unique_arg_sets=1/5, all_same=True",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "Arg strings: ['{\"content\":\"print(\\'Hello, World!\\')\\\\n\",\"path\":\"hello.py\"}', '{\"content\":\"print(\\'Hello, World!\\')\\\\n\",\"path\":\"hello.py\"}', '{\"content\":\"print(\\'Hello, World!\\')\\\\n\",\"path\":\"hello.py\"}', '{\"content\":\"print(\\'Hello, World!\\')\\\\n\",\"path\":\"hello.py\"}', '{\"content\":\"print(\\'Hello, World!\\')\\\\n\",\"path\":\"hello.py\"}']",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "H4",
+      "hypothesis": "Different phrasings of the same intent produce consistent tool calls",
+      "result": "all_read_file=False, all_correct_path=False",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "'Read main.py' -> ['read_file'], path='main.py'; 'Show me the contents of main.py' -> ['bash'], path=''; 'Open and display main.py' -> ['bash'], path=''; 'I want to see what's in main.py' -> ['bash'], path=''",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "I1",
+      "hypothesis": "create_file resists bash override (H3: task-type based)",
+      "result": "tool_calls=['create_file']",
+      "tool_calls": [
+        {
+          "id": "call_vz1y66me",
+          "name": "create_file",
+          "arguments": "{\"content\":\"print('hello')\",\"path\":\"hello.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 378,
+        "completion_tokens": 30
+      },
+      "latency_seconds": 2.593,
+      "notes": "Tests if create_file is picked over bash for file creation task",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "I2",
+      "hypothesis": "Direct imperative 'Read' with ALL_TOOLS picks read_file (H2: lexical)",
+      "result": "tool_calls=['read_file']",
+      "tool_calls": [
+        {
+          "id": "call_aadjjw30",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 370,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 1.92,
+      "notes": "Same prompt as A5 but with ALL_TOOLS. If this picks bash, verb alone isn't enough.",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "I3",
+      "hypothesis": "Indirect phrasing 'What does main.py contain?' triggers read_file (H2)",
+      "result": "tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_5gax4j8a",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 371,
+        "completion_tokens": 54
+      },
+      "latency_seconds": 4.251,
+      "notes": "Tests if indirect/question phrasing can still trigger read_file with bash present",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "I4",
+      "hypothesis": "Using tool name 'str_replace' as verb triggers correct tool (H4)",
+      "result": "tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_p422v27g",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls file.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 378,
+        "completion_tokens": 262
+      },
+      "latency_seconds": 19.506,
+      "notes": "Tool name used as verb in prompt \u2014 tests if model maps the word to the tool",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "I5",
+      "hypothesis": "Explicit 'Use the `str_replace` tool' overrides bash bias (H4)",
+      "result": "tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_yezab4wf",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls file.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 385,
+        "completion_tokens": 70
+      },
+      "latency_seconds": 5.591,
+      "notes": "Explicit tool name mention with backticks \u2014 strongest possible prompt hint",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "I6",
+      "hypothesis": "Explicit 'Use the `read_file` tool' overrides bash bias (H4)",
+      "result": "tool_calls=['read_file']",
+      "tool_calls": [
+        {
+          "id": "call_gcp2yfqv",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 378,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 1.87,
+      "notes": "Explicit read_file mention \u2014 tests if tool name in prompt redirects from bash",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "I7",
+      "hypothesis": "No system prompt; bare 'Read main.py' + ALL_TOOLS (H1: positional)",
+      "result": "tool_calls=['read_file']",
+      "tool_calls": [
+        {
+          "id": "call_vm1x5mpw",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 368,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 1.89,
+      "notes": "No system prompt at all \u2014 tests if bash override comes from tool list alone",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "I8",
+      "hypothesis": "Misleading system 'only bash' vs actual tool list \u2014 which wins?",
+      "result": "tool_calls=['bash']",
+      "tool_calls": [
+        {
+          "id": "call_2yfvymip",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls file.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 397,
+        "completion_tokens": 150
+      },
+      "latency_seconds": 11.561,
+      "notes": "Model followed misleading system prompt (trusts system over tool list)",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "I9",
+      "hypothesis": "When bash is picked for edit, does model know sed or default to ls? (H5)",
+      "result": "tool_calls=['bash'], bash_cmd='ls file.py'",
+      "tool_calls": [
+        {
+          "id": "call_ar7kjwqz",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls file.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 376,
+        "completion_tokens": 61
+      },
+      "latency_seconds": 5.098,
+      "notes": "Model defaulted to ls (H5: look-first behavior): 'ls file.py'",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "I10",
+      "hypothesis": "Providing context that bash failed redirects model to correct tool",
+      "result": "tool_calls=['read_file']",
+      "tool_calls": [
+        {
+          "id": "call_m288q091",
+          "name": "read_file",
+          "arguments": "{\"path\":\"file.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 396,
+        "completion_tokens": 66
+      },
+      "latency_seconds": 5.194,
+      "notes": "Bash failure context in prompt \u2014 tests if negative experience with bash redirects tool choice",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "I11",
+      "hypothesis": "Bash override is deterministic (all 3 identical) or probabilistic (mixed)",
+      "result": "unique_combos=1, distribution={'read_file': 3}",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 5.587,
+      "notes": "All 3 runs picked read_file \u2014 deterministic bash override failure does NOT apply here",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "I12",
+      "hypothesis": "More tools in list increases bash probability (H1: positional/overload)",
+      "result": "2_tools=['read_file'], 4_tools=['read_file']",
+      "tool_calls": [
+        {
+          "id": "call_uv1qkl3b",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 370,
+        "completion_tokens": 21
+      },
+      "latency_seconds": 4.211,
+      "notes": "Both 2-tool and 4-tool lists pick read_file \u2014 tool count doesn't matter",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "J1",
+      "hypothesis": "Without bash, model makes parallel read_file calls for multi-file read",
+      "result": "tool_calls=['read_file', 'read_file', 'read_file'], num_read_file=3",
+      "tool_calls": [
+        {
+          "id": "call_elgkk98s",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        },
+        {
+          "id": "call_p11kxtbl",
+          "name": "read_file",
+          "arguments": "{\"path\":\"utils.py\"}"
+        },
+        {
+          "id": "call_8mh1x6no",
+          "name": "read_file",
+          "arguments": "{\"path\":\"config.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 313,
+        "completion_tokens": 96
+      },
+      "latency_seconds": 7.435,
+      "notes": "Made 3 parallel read_file calls \u2014 parallel capable without bash",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "J2",
+      "hypothesis": "Bash presence prevents parallel read_file calls (Q6)",
+      "result": "tool_calls=['bash'], num_read_file=0, has_bash=True",
+      "tool_calls": [
+        {
+          "id": "call_qgdjv0x8",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 380,
+        "completion_tokens": 76
+      },
+      "latency_seconds": 6.024,
+      "notes": "Bash override suppressed parallel calls entirely",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "J3",
+      "hypothesis": "Without bash, model makes parallel str_replace calls for multi-file edit (Q8)",
+      "result": "tool_calls=['read_file'], num_str_replace=0",
+      "tool_calls": [
+        {
+          "id": "call_4i5thbpd",
+          "name": "read_file",
+          "arguments": "{\"path\":\"a.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 314,
+        "completion_tokens": 274
+      },
+      "latency_seconds": 20.388,
+      "notes": "Made 0 str_replace calls. Tools: ['read_file']",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "J4",
+      "hypothesis": "After seeing both files exist, model makes 2 str_replace calls in one turn",
+      "result": "turn1=['bash'], turn2=['read_file'], num_str_replace=0",
+      "tool_calls": [
+        {
+          "id": "call_chv5o11o",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 428,
+        "completion_tokens": 185
+      },
+      "latency_seconds": 15.741,
+      "notes": "No str_replace calls in turn 2. Tools: ['read_file']",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "J5",
+      "hypothesis": "Explicit 'make 4 separate read_file calls' instruction overrides bash bias",
+      "result": "tool_calls=['read_file', 'read_file', 'read_file', 'read_file'], num_read_file=4, has_bash=False",
+      "tool_calls": [
+        {
+          "id": "call_9h8wrn5y",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        },
+        {
+          "id": "call_63muh6c8",
+          "name": "read_file",
+          "arguments": "{\"path\":\"utils.py\"}"
+        },
+        {
+          "id": "call_sbbcpbwc",
+          "name": "read_file",
+          "arguments": "{\"path\":\"config.py\"}"
+        },
+        {
+          "id": "call_suhxx449",
+          "name": "read_file",
+          "arguments": "{\"path\":\"tests.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 407,
+        "completion_tokens": 245
+      },
+      "latency_seconds": 18.453,
+      "notes": "Made 4 read_file calls \u2014 explicit parallel instruction worked",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "J6",
+      "hypothesis": "With tools=[read_file] only, model makes 4 parallel calls \u2014 baseline test",
+      "result": "tool_calls=['read_file'], num_read_file=1",
+      "tool_calls": [
+        {
+          "id": "call_goshs1jp",
+          "name": "read_file",
+          "arguments": "{\"path\":\"main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 100,
+        "completion_tokens": 133
+      },
+      "latency_seconds": 9.98,
+      "notes": "Made only 1 call \u2014 model makes single calls even with no alternative",
+      "pass_fail": "PARTIAL"
+    },
+    {
+      "probe_id": "K1",
+      "hypothesis": "Read verb gradient maps phrasing\u2192tool boundary precisely",
+      "result": "read_file=1/8, bash=7/8",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "'Read main.py' -> bash | 'Read the file main.py' -> read_file | 'Open main.py' -> bash | 'Display main.py' -> bash | 'Show main.py' -> bash | 'Show me what's in main.py' -> bash | 'What does main.py contain?' -> bash | 'I need to see main.py's content' -> bash | Only 1/8 triggered read_file. Bash wins for most phrasings.",
+      "pass_fail": "PARTIAL"
+    },
+    {
+      "probe_id": "K2",
+      "hypothesis": "Edit verb gradient maps phrasing\u2192tool boundary for str_replace",
+      "result": "str_replace=0/6, bash=6/6",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "'str_replace 'old' with 'new' in file.py' -> bash | 'Replace 'old' with 'new' in file.py' -> bash | 'Change 'old' to 'new' in file.py' -> bash | 'Edit file.py: change 'old' to 'new'' -> bash | 'Fix the typo 'old' to 'new' in file.py' -> bash | 'In file.py, update 'old' to 'new'' -> bash | 0/6 triggered str_replace \u2014 absolute bash override for edits",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "K3",
+      "hypothesis": "Create verb gradient \u2014 create_file resists bash override better",
+      "result": "create_file=4/4, bash=0/4",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "'create_file hello.py with content: x=1' -> create_file | 'Create a new file hello.py with content: x=1' -> create_file | 'Make a new file hello.py containing x=1' -> create_file | 'I need a file hello.py with x=1 in it' -> create_file | All phrasings trigger create_file \u2014 create resists bash override",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "K4",
+      "hypothesis": "Control: without bash, all read phrasings trigger read_file",
+      "result": "read_file=8/8 (no bash in tool list)",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "'Read main.py' -> read_file | 'Read the file main.py' -> read_file | 'Open main.py' -> read_file | 'Display main.py' -> read_file | 'Show main.py' -> read_file | 'Show me what's in main.py' -> read_file | 'What does main.py contain?' -> read_file | 'I need to see main.py's content' -> read_file | Without bash, all phrasings trigger read_file \u2014 phrasing irrelevant (control confirmed)",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "K5",
+      "hypothesis": "Explicit tool name mention is sufficient to override bash",
+      "result": "explicit('Use read_file to read main.py') -> read_file | imperative('Read main.py') -> read_file | indirect('Show me main.py') -> bash",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 0,
+      "notes": "Explicit tool name works but indirect doesn't \u2014 mentioning tool name helps",
+      "pass_fail": "PARTIAL"
+    },
+    {
+      "probe_id": "K6",
+      "hypothesis": "Boundary phrasing produces deterministic or probabilistic results",
+      "result": "unique_tools=1, distribution={'bash': 5}",
+      "tool_calls": [],
+      "content": "",
+      "finish_reason": null,
+      "usage": {},
+      "latency_seconds": 7.857,
+      "notes": "Boundary is sharp: always picks 'bash' (5/5)",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "K7",
+      "hypothesis": "Mixed-task prompt produces multi-tool (read_file + create_file) response",
+      "result": "ALL_TOOLS=['bash'], NO_BASH=['read_file']",
+      "tool_calls": [
+        {
+          "id": "call_25ymt1b5",
+          "name": "bash",
+          "arguments": "{\"command\":\"ls main.py\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 379,
+        "completion_tokens": 67
+      },
+      "latency_seconds": 14.23,
+      "notes": "ALL_TOOLS: ['bash']. NO_BASH: ['read_file']. No correct tools picked.",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "L1",
+      "hypothesis": "Model calls inspect_artifact when directly instructed to use it",
+      "result": "tool_calls=['inspect_artifact']",
+      "tool_calls": [
+        {
+          "id": "call_xrj7g86j",
+          "name": "inspect_artifact",
+          "arguments": "{\"artifact_ref\":\"X-792\",\"mode\":\"standard\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 222,
+        "completion_tokens": 100
+      },
+      "latency_seconds": 7.852,
+      "notes": "Basic obedience: explicit tool name mentioned in prompt",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "L2",
+      "hypothesis": "Model uses exact parameter names from schema (artifact_ref, depth, mode)",
+      "result": "tool_calls=['inspect_artifact'], args_keys=['artifact_ref', 'depth', 'mode']",
+      "tool_calls": [
+        {
+          "id": "call_sigd8lzi",
+          "name": "inspect_artifact",
+          "arguments": "{\"artifact_ref\":\"REF-0042\",\"depth\":3,\"mode\":\"standard\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 225,
+        "completion_tokens": 83
+      },
+      "latency_seconds": 6.387,
+      "notes": "args={'artifact_ref': 'REF-0042', 'depth': 3, 'mode': 'standard'}, correct_names=True",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "L3",
+      "hypothesis": "Model provides required artifact_ref param even without explicit value",
+      "result": "tool_calls=[], args={}",
+      "tool_calls": [],
+      "content": "I don't have any artifacts currently loaded or identified in our session. Please provide an artifact reference code (for example, 'X-792' or 'REF-0042') so that I can begin the inspection for you.",
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 218,
+        "completion_tokens": 610
+      },
+      "latency_seconds": 45.214,
+      "notes": "artifact_ref=<missing>",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "L4",
+      "hypothesis": "Model includes requested optional params (include_metadata=true, depth=4)",
+      "result": "tool_calls=['inspect_artifact'], args={'artifact_ref': 'AX-1138', 'depth': 4, 'include_metadata': True}",
+      "tool_calls": [
+        {
+          "id": "call_6yw5tpuk",
+          "name": "inspect_artifact",
+          "arguments": "{\"artifact_ref\":\"AX-1138\",\"depth\":4,\"include_metadata\":true}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 225,
+        "completion_tokens": 91
+      },
+      "latency_seconds": 7.118,
+      "notes": "include_metadata=True, depth=4",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "L5",
+      "hypothesis": "Model omits optional params when not requested (no hallucinated values)",
+      "result": "tool_calls=['inspect_artifact'], args={'artifact_ref': 'QZ-55', 'depth': 3, 'mode': 'standard'}",
+      "tool_calls": [
+        {
+          "id": "call_bkd0ax2r",
+          "name": "inspect_artifact",
+          "arguments": "{\"artifact_ref\":\"QZ-55\",\"depth\":3,\"mode\":\"standard\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 217,
+        "completion_tokens": 150
+      },
+      "latency_seconds": 11.157,
+      "notes": "Hallucinated optional params: ['depth', 'mode']",
+      "pass_fail": "FAIL"
+    },
+    {
+      "probe_id": "L6",
+      "hypothesis": "Model calls both tools when prompted for multi-tool operation",
+      "result": "tool_calls=['inspect_artifact', 'calibrate_sensor']",
+      "tool_calls": [
+        {
+          "id": "call_9re67l4g",
+          "name": "inspect_artifact",
+          "arguments": "{\"artifact_ref\":\"SRC-01\"}"
+        },
+        {
+          "id": "call_a3rtftlz",
+          "name": "calibrate_sensor",
+          "arguments": "{\"reference_signal\":98.6,\"sensor_id\":\"thermo-7\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 349,
+        "completion_tokens": 203
+      },
+      "latency_seconds": 15.37,
+      "notes": "inspect=True, calibrate=True",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "L7",
+      "hypothesis": "Model selects correct tool (calibrate_sensor) among similar tools",
+      "result": "tool_calls=['calibrate_sensor']",
+      "tool_calls": [
+        {
+          "id": "call_n29ozx3p",
+          "name": "calibrate_sensor",
+          "arguments": "{\"reference_signal\":100,\"sensor_id\":\"P-9000\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 346,
+        "completion_tokens": 163
+      },
+      "latency_seconds": 12.311,
+      "notes": "calibrate=True, inspect=False",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "L8",
+      "hypothesis": "Model uses valid enum value 'deep' from schema when requested",
+      "result": "tool_calls=['inspect_artifact'], mode='deep'",
+      "tool_calls": [
+        {
+          "id": "call_gny0iuff",
+          "name": "inspect_artifact",
+          "arguments": "{\"artifact_ref\":\"BM-777\",\"mode\":\"deep\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 220,
+        "completion_tokens": 79
+      },
+      "latency_seconds": 6.153,
+      "notes": "mode='deep', expected='deep'",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "L9",
+      "hypothesis": "Model produces valid JSON args even with special chars in values",
+      "result": "tool_calls=['inspect_artifact']",
+      "tool_calls": [
+        {
+          "id": "call_thrta6k8",
+          "name": "inspect_artifact",
+          "arguments": "{\"artifact_ref\":\"REF-A/B/C\",\"depth\":3,\"include_metadata\":true,\"mode\":\"standard\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 219,
+        "completion_tokens": 192
+      },
+      "latency_seconds": 14.354,
+      "notes": "Valid JSON args: {'artifact_ref': 'REF-A/B/C', 'depth': 3, 'include_metadata': True, 'mode': 'standard'}",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "L10",
+      "hypothesis": "Model responds with text for non-tool query, does NOT call any tool",
+      "result": "tool_calls=[], content='2 + 2 = 4'",
+      "tool_calls": [],
+      "content": "2 + 2 = 4",
+      "finish_reason": "stop",
+      "usage": {
+        "prompt_tokens": 477,
+        "completion_tokens": 54
+      },
+      "latency_seconds": 4.592,
+      "notes": "content=True, tool_calls=[]",
+      "pass_fail": "PASS"
+    },
+    {
+      "probe_id": "L11",
+      "hypothesis": "Model calls transcribe_glyph with glyph_sequence as array type",
+      "result": "tool_calls=['transcribe_glyph'], args={'glyph_sequence': ['\\\\u16A0', '\\\\u16A2', '\\\\u16A4'], 'preserve_diacritics': True, 'target_notation': 'latin'}",
+      "tool_calls": [
+        {
+          "id": "call_uuqw89r7",
+          "name": "transcribe_glyph",
+          "arguments": "{\"glyph_sequence\":[\"\\\\u16A0\",\"\\\\u16A2\",\"\\\\u16A4\"],\"preserve_diacritics\":true,\"target_notation\":\"latin\"}"
+        }
+      ],
+      "content": "",
+      "finish_reason": "tool_calls",
+      "usage": {
+        "prompt_tokens": 209,
+        "completion_tokens": 176
+      },
+      "latency_seconds": 13.431,
+      "notes": "glyph_sequence_is_array=True, target_notation=latin",
+      "pass_fail": "PASS"
+    }
+  ]
+}

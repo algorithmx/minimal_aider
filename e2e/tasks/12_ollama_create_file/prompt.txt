@@ -1,0 +1,4 @@
+Create the file stats.py with these functions:
+- mean(numbers) returns the arithmetic mean of a list of numbers
+- median(numbers) returns the median of a list of numbers
+- mode(numbers) returns the most common number (if tie, return any one)

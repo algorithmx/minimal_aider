@@ -2,7 +2,7 @@
 Model configuration and API client.
 
 Provides ModelSettings for configuration and the Model class for
-interacting with the Anthropic API.
+interacting with Anthropic and OpenAI-compatible APIs (including Ollama).
 """
 
 import hashlib
@@ -21,6 +21,17 @@ from aider.llm.adapters import convert_messages, convert_tools, convert_tool_cho
 from aider.llm.client import AnthropicClient, request_timeout
 from aider.llm.exceptions import AnthropicExceptions
 from aider.llm.reasoning import remove_reasoning_content
+
+# Provider constants
+PROVIDER_ANTHROPIC = "anthropic"
+PROVIDER_OPENAI = "openai"
+
+# Known Ollama model name prefixes/patterns
+_OLLAMA_MODEL_PATTERNS = (
+    "llama", "mistral", "deepseek", "qwen", "gemma", "phi",
+    "codellama", "dolphin", "neural", "solar", "yi", "starcoder",
+    "codestral", "mixtral", "granite", "command-r",
+)
 
 # Model aliases
 MODEL_ALIASES = {
@@ -96,6 +107,62 @@ class ModelInfoManager:
 model_info_manager = ModelInfoManager()
 
 
+def _detect_provider(model_name, base_url=None):
+    """Auto-detect provider from model name and base_url."""
+    model_lower = model_name.lower()
+
+    # 1. Explicit prefix
+    if model_lower.startswith("ollama/"):
+        return PROVIDER_OPENAI
+    if model_lower.startswith("openai/"):
+        return PROVIDER_OPENAI
+
+    # 2. Known Ollama model name patterns
+    for pattern in _OLLAMA_MODEL_PATTERNS:
+        if model_lower.startswith(pattern):
+            return PROVIDER_OPENAI
+
+    # 3. base_url heuristics
+    if base_url:
+        normalized = base_url.rstrip("/")
+        if "localhost:11434" in base_url or normalized.endswith("/v1"):
+            return PROVIDER_OPENAI
+
+    # 4. Fall back to Anthropic
+    return PROVIDER_ANTHROPIC
+
+
+def _convert_tools_to_openai(tools):
+    """Convert tools from internal/Anthropic format to OpenAI format.
+
+    Internal tools use: {"name": "...", "input_schema": {...}}
+    OpenAI expects:     {"type": "function", "function": {"name": "...", "parameters": {...}}}
+    """
+    if not tools:
+        return tools
+
+    result = []
+    for tool in tools:
+        # Already in OpenAI format
+        if tool.get("type") == "function" and "function" in tool:
+            result.append(tool)
+            continue
+
+        # Internal / Anthropic format — convert
+        name = tool.get("name", "")
+        description = tool.get("description", "")
+        parameters = tool.get("input_schema", tool.get("parameters", {"type": "object", "properties": {}}))
+        result.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": parameters,
+            },
+        })
+    return result
+
+
 class Model(ModelSettings):
     """Model configuration and API client."""
 
@@ -108,10 +175,11 @@ class Model(ModelSettings):
         verbose=False,
         llm_client: AnthropicClient = None,
         model_info_provider: ModelInfoManager = None,
+        provider=None,
     ):
         """
         Initialize Model with optional dependency injection.
-        
+
         Args:
             model: Model name or alias
             weak_model: Optional weak model name
@@ -120,19 +188,41 @@ class Model(ModelSettings):
             verbose: Enable verbose output
             llm_client: AnthropicClient instance for API calls (optional, created if None)
             model_info_provider: ModelInfoManager for model info (optional, default used if None)
+            provider: "anthropic", "openai", or None for auto-detection
         """
         # Map alias to canonical name
         model = MODEL_ALIASES.get(model, model)
+
+        # Strip provider prefix from model name
+        model_lower = model.lower()
+        if model_lower.startswith("ollama/"):
+            model = model[len("ollama/"):]
+            if provider is None:
+                provider = PROVIDER_OPENAI
+        elif model_lower.startswith("openai/"):
+            model = model[len("openai/"):]
+            if provider is None:
+                provider = PROVIDER_OPENAI
 
         self.name = model
         self.verbose = verbose
         self.max_chat_history_tokens = 1024
         self.weak_model = None
         self.editor_model = None
-        
-        # Dependency injection - use defaults if not provided
+
+        # Provider detection
+        if provider is None:
+            base_url = os.environ.get("OLLAMA_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+            provider = _detect_provider(model, base_url)
+        self.provider = provider
+
+        # Dependency injection - create appropriate client
         if llm_client is None:
-            llm_client = AnthropicClient()
+            if self.provider == PROVIDER_OPENAI:
+                from aider.llm.openai_client import OllamaClient
+                llm_client = OllamaClient()
+            else:
+                llm_client = AnthropicClient()
         if model_info_provider is None:
             model_info_provider = model_info_manager
         self._llm_client = llm_client
@@ -159,9 +249,9 @@ class Model(ModelSettings):
 
         if editor_model is not False:
             self.get_editor_model(editor_model, editor_edit_format)
-    
+
     def _get_llm_client(self):
-        """Get the underlying Anthropic client."""
+        """Get the underlying API client (Anthropic or OpenAI)."""
         return self._llm_client.get_client()
 
     def _copy_fields(self, source):
@@ -215,6 +305,13 @@ class Model(ModelSettings):
             if "3-7-sonnet" in model:
                 if "thinking_tokens" not in self.accepts_settings:
                     self.accepts_settings.append("thinking_tokens")
+            return
+
+        # Ollama / local models — sensible defaults
+        if self.provider == PROVIDER_OPENAI:
+            self.edit_format = "whole"
+            self.use_repo_map = False
+            self.streaming = True
             return
 
         # Default
@@ -315,7 +412,11 @@ class Model(ModelSettings):
 
     def validate_environment(self):
         """Check if API key is available."""
-        # For Anthropic-compatible endpoints, always check for ANTHROPIC_API_KEY
+        if self.provider == PROVIDER_OPENAI:
+            # OpenAI/Ollama doesn't require an API key
+            return dict(keys_in_environment=True, missing_keys=[])
+
+        # For Anthropic-compatible endpoints, check for ANTHROPIC_API_KEY
         key = os.environ.get("ANTHROPIC_API_KEY")
         if key:
             return dict(keys_in_environment=True, missing_keys=[])
@@ -386,6 +487,13 @@ class Model(ModelSettings):
         return None
 
     def send_completion(self, messages, functions, stream, temperature=None, tools=None):
+        """Send completion request to the appropriate API."""
+        if self.provider == PROVIDER_OPENAI:
+            return self.send_completion_openai(messages, functions, stream, temperature, tools)
+
+        return self._send_completion_anthropic(messages, functions, stream, temperature, tools)
+
+    def _send_completion_anthropic(self, messages, functions, stream, temperature=None, tools=None):
         """Send completion request to Anthropic API."""
         from aider.llm.utils import sanity_check_messages
 
@@ -468,9 +576,67 @@ class Model(ModelSettings):
 
         return hash_object, res
 
+    def send_completion_openai(self, messages, functions, stream, temperature=None, tools=None):
+        """Send completion request to OpenAI-compatible API (Ollama)."""
+        from aider.llm.utils import sanity_check_messages
+        from aider.llm.openai_adapters import adapt_openai_response, adapt_openai_stream
+
+        if os.environ.get("AIDER_SANITY_CHECK_TURNS"):
+            sanity_check_messages(messages)
+
+        kwargs = dict(model=self.name, stream=stream)
+
+        if self.use_temperature is not False:
+            if temperature is None:
+                if isinstance(self.use_temperature, bool):
+                    temperature = 0
+                else:
+                    temperature = float(self.use_temperature)
+            kwargs["temperature"] = temperature
+
+        if functions is not None:
+            function = functions[0]
+            kwargs["tools"] = [dict(type="function", function=function)]
+            kwargs["tool_choice"] = {"type": "function", "function": {"name": function["name"]}}
+
+        # Pass through extra_params except Anthropic-specific ones
+        if self.extra_params:
+            for k, v in self.extra_params.items():
+                if k not in ("thinking", "extra_body", "metadata"):
+                    kwargs[k] = v
+
+        if tools:
+            existing = kwargs.get("tools", [])
+            # Convert tools from internal/Anthropic format to OpenAI format
+            openai_tools = _convert_tools_to_openai(tools)
+            kwargs["tools"] = existing + openai_tools
+
+        key = json.dumps(kwargs, sort_keys=True).encode()
+        hash_object = hashlib.sha1(key)
+
+        kwargs["messages"] = messages
+
+        client = self._get_llm_client()
+
+        if stream:
+            raw_stream = client.chat.completions.create(**kwargs)
+            res = adapt_openai_stream(raw_stream)
+        else:
+            raw_response = client.chat.completions.create(**kwargs)
+            res = adapt_openai_response(raw_response)
+
+        return hash_object, res
+
+    def _get_exceptions(self):
+        """Return the appropriate exceptions handler for this provider."""
+        if self.provider == PROVIDER_OPENAI:
+            from aider.llm.openai_exceptions import OpenAIExceptions
+            return OpenAIExceptions()
+        return AnthropicExceptions()
+
     def simple_send_with_retries(self, messages):
         """Simple send with retry logic."""
-        api_ex = AnthropicExceptions()
+        api_ex = self._get_exceptions()
         retry_delay = 0.125
 
         while True:

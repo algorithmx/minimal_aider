@@ -170,6 +170,9 @@ def main(argv=None, input=None, output=None, return_coder=False):
             ssh_enabled=args.enable_ssh_exec,
             ssh_config=ssh_config,
             ssh_auto_confirm=args.auto_confirm_ssh,
+            fake_tool_enabled=args.enable_fake_tool,
+            fake_tool_name=args.fake_tool_name,
+            fake_tool_response=args.fake_tool_response,
         )
     except Exception as e:
         io.tool_error(prompts.ui.error_creating_coder.format(error=e))

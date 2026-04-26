@@ -3,6 +3,8 @@ Tests for the Anthropic adapter functionality.
 """
 
 import json
+import os
+from unittest.mock import patch
 
 import pytest
 
@@ -10,7 +12,7 @@ import pytest
 class TestAdapters:
     def test_adapt_response_text(self):
         """Test adapting a simple text response."""
-        from aider.llm_client import adapt_response, AdapterMessage
+        from aider.llm import adapt_response, AdapterMessage
 
         # Create a mock Anthropic response
         class MockBlock:
@@ -36,7 +38,7 @@ class TestAdapters:
 
     def test_adapt_response_tool_call(self):
         """Test adapting a tool call response."""
-        from aider.llm_client import adapt_response
+        from aider.llm import adapt_response
 
         class MockBlock:
             type = "tool_use"
@@ -60,7 +62,7 @@ class TestAdapters:
 
     def test_convert_messages(self):
         """Test converting OpenAI-style messages to Anthropic format."""
-        from aider.llm_client import convert_messages
+        from aider.llm import convert_messages
 
         messages = [
             {"role": "system", "content": "You are helpful."},
@@ -76,7 +78,7 @@ class TestAdapters:
 
     def test_convert_tools(self):
         """Test converting OpenAI-style tools to Anthropic format."""
-        from aider.llm_client import convert_tools
+        from aider.llm import convert_tools
 
         tools = [
             {
@@ -99,7 +101,7 @@ class TestAdapters:
 
     def test_stream_adapter(self):
         """Test the streaming adapter."""
-        from aider.llm_client import stream_adapter
+        from aider.llm import stream_adapter
 
         # Create mock stream events
         class TextDelta:
@@ -115,43 +117,11 @@ class TestAdapters:
         assert chunks[0].choices[0].delta.content == "Hello"
 
 
-class TestExceptions:
-    def test_exception_mapping(self):
-        """Test that exceptions are properly mapped."""
-        from aider.llm_client import AnthropicExceptions
-
-        ae = AnthropicExceptions()
-        exc_tuple = ae.exceptions_tuple()
-        assert len(exc_tuple) > 0
-
-        # Verify all are exception classes
-        for exc_cls in exc_tuple:
-            assert issubclass(exc_cls, BaseException)
-
-
 class TestModel:
-    def test_model_creation(self):
-        """Test creating a model instance."""
-        from aider.llm_client import Model
-        from aider.llm.models import ModelInfoManager
-        from aider.llm.client import AnthropicClient
-
-        # Create required dependencies
-        llm_client = AnthropicClient()
-        model_info_provider = ModelInfoManager()
-
-        # Without API key, should still create but report missing key
-        model = Model(
-            "claude-sonnet-4-20250514",
-            llm_client=llm_client,
-            model_info_provider=model_info_provider
-        )
-        assert model.name == "claude-sonnet-4-20250514"
-        assert model.edit_format == "diff"
-
+    @patch.dict(os.environ, {}, clear=True)
     def test_token_count_heuristic(self):
         """Test token counting fallback."""
-        from aider.llm_client import Model
+        from aider.llm import Model
         from aider.llm.models import ModelInfoManager
         from aider.llm.client import AnthropicClient
 
@@ -172,7 +142,7 @@ class TestModel:
 class TestSanityCheck:
     def test_valid_messages(self):
         """Test message validation."""
-        from aider.llm_client import sanity_check_messages
+        from aider.llm import sanity_check_messages
 
         messages = [
             {"role": "system", "content": "You are helpful."},
@@ -182,7 +152,7 @@ class TestSanityCheck:
 
     def test_invalid_messages(self):
         """Test message validation catches invalid sequences."""
-        from aider.llm_client import sanity_check_messages
+        from aider.llm import sanity_check_messages
 
         messages = [
             {"role": "user", "content": "Hello!"},

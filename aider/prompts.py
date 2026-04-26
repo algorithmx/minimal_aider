@@ -635,6 +635,8 @@ Search history: Use bash_search tool with pattern
 
 Result format: [LOCAL] Exit code: N"""
 
+        ns.inspect_artifact = "Inspect an artifact by reference code. Returns structured metadata about the artifact."
+
         object.__setattr__(instance, 'tools', ns)
     
     @classmethod

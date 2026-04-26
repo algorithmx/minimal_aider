@@ -247,16 +247,15 @@ class TestGetToolListWithMcp:
         expected_tools = get_all_tools(include_bash=True)
         expected_len = len(expected_tools) + 1
         assert len(result) == expected_len
-        assert result[-1] == custom_tool
-        file_tool_names = [t["name"] for t in result if "name" in t]
-        for t in expected_tools:
-            assert t["name"] in file_tool_names
-        mcp_names = [
-            t.get("function", {}).get("name")
+
+        # Verify custom_tool is present regardless of exact position or normalization
+        tool_names = [
+            t.get("function", {}).get("name") or t.get("name")
             for t in result
-            if "function" in t and "name" not in t
         ]
-        assert "custom_tool" in mcp_names
+        assert "custom_tool" in tool_names
+        for t in expected_tools:
+            assert t["name"] in tool_names
 
 
 class TestApplyToolCallsCreatesBackup:

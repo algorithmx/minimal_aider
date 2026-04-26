@@ -47,4 +47,10 @@ from aider.llm import (  # noqa: F401
     replace_reasoning_tags,
     # Utils
     sanity_check_messages,
+    # OpenAI/Ollama
+    OllamaClient,
+    adapt_openai_response,
+    adapt_openai_stream,
+    OpenAIExceptions,
+    OPENAI_EXCEPTIONS,
 )

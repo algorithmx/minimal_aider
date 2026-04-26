@@ -40,6 +40,9 @@ def create_coder(main_model=None, io=None, root=None, dry_run=False,
         ssh_enabled=ssh_enabled,
         ssh_config=ssh_config,
         ssh_auto_confirm=ssh_auto_confirm,
+        fake_tool_enabled=kwargs.get("fake_tool_enabled", False),
+        fake_tool_name=kwargs.get("fake_tool_name", "inspect_artifact"),
+        fake_tool_response=kwargs.get("fake_tool_response"),
     )
     stream_handler = StreamHandler(io=io)
     slash_command_handler = SlashCommandHandler(file_manager=file_manager, io=io)
