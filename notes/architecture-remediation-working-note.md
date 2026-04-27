@@ -94,6 +94,341 @@ Reviewed the nearest test surfaces that will constrain the first implementation 
   - `_make_coder()` is the existing seam for introducing new runtime services without rewriting every test first
   - this makes phased migration feasible without a flag day test rewrite
 
+### 2026-04-27 5. Phase 0 execution completed
+
+Implemented the first behavior-preserving refactor slice.
+
+Code changes completed:
+
+- added `aider/runtime_types.py`
+  - introduced `AgentSessionState`
+  - introduced `ToolRequest` with typed parsing/classification
+  - introduced `ToolResult` and `FileOpResult` as internal structured result models
+
+- updated `aider/coder.py`
+  - moved core mutable runtime fields behind one `AgentSessionState`
+  - retained compatibility properties on `Coder` so existing call sites still work
+
+- updated `aider/tool_processor.py`
+  - replaced direct raw tool-call JSON parsing in the dispatch path with `ToolRequest.from_tool_call(...)`
+  - malformed tool-call JSON now returns a failed tool result instead of crashing the pipeline before dispatch
+
+- added `tests/test_runtime_types.py`
+  - covers state isolation, typed tool parsing, structured result models, and coder state compatibility
+
+- extended `tests/test_guardian_tool_processor.py`
+  - added malformed tool-call JSON regression coverage through the production path
+
+Validation completed:
+
+- command: `.venv/bin/python -m pytest tests/test_runtime_types.py tests/test_guardian_tool_processor.py`
+- result: 21 tests passed
+
+Stage outcome:
+
+- Phase 0 typed internal-model boundary is now real, not just planned
+- `Coder` no longer stores the main runtime fields ad hoc
+- tool-call parsing is no longer an untyped `json.loads(...)` embedded at the queue boundary
+- path policy is intentionally unchanged at this stage; Phase 1 remains the next behavior-changing step
+
+### 2026-04-27 6. Phase 1 execution completed
+
+Implemented the workspace-boundary slice that intentionally changes path policy.
+
+Code changes completed:
+
+- added `aider/workspace_service.py`
+  - introduced `WorkspaceService` as the single validated authority for workspace path resolution
+  - added containment checks for relative escape paths and absolute out-of-root paths
+  - added centralized file mutation helpers for write, delete, and rename
+
+- updated `aider/file_manager.py`
+  - `abs_root_path()` now delegates to `WorkspaceService` when available
+
+- updated `aider/tool_processor.py`
+  - `_read_handler()` and all edit handlers now resolve through `WorkspaceService`
+  - direct `(Path(self.root) / path).resolve()` bypasses were removed from the edit path
+  - containment validation now happens before backup or mutation side effects
+
+- updated `aider/coder.py`
+  - CLI/initialization path handling for allowed files and read-only files now respects the workspace boundary
+
+- updated `aider/slash_command_handler.py`
+  - slash add/drop commands now handle containment failures cleanly instead of propagating them uncaught
+
+- updated `aider/di.py`
+  - `WorkspaceService` is now constructed and injected into the file/tool layer
+
+- added `tests/test_workspace_service.py`
+  - covers direct service behavior for in-root resolution, escape rejection, write, rename, and delete rules
+
+- updated `tests/test_guardian_file_manager.py`
+  - replaced the old insecure `../...` expectation with rejection-based assertions
+  - added explicit absolute out-of-root rejection coverage
+
+- updated `tests/test_guardian_tool_processor.py`
+  - added read/create containment regression coverage
+  - added ordering regression coverage proving escaped edit paths are rejected before backup side effects
+
+Validation completed:
+
+- command: `.venv/bin/python -m pytest tests/test_workspace_service.py tests/test_guardian_file_manager.py tests/test_guardian_tool_processor.py`
+- result: 52 tests passed
+
+Stage outcome:
+
+- Phase 1 workspace boundary is now real, not just planned
+- path resolution for core file operations now has one validated authority
+- the previously encoded insecure guardian behavior has been replaced with containment enforcement
+- the next architectural stage is Phase 2: move tool execution policy and lifecycle fully behind a `ToolRuntime`
+
+### 2026-04-27 7. Phase 2 execution completed
+
+Implemented the tool-runtime extraction slice.
+
+Code changes completed:
+
+- added `aider/tool_runtime.py`
+  - extracted tool dispatch, queueing, result collection, post-processing, and handlers into `ToolRuntime`
+  - moved bash executor lifecycle under the runtime
+  - moved SSH executor lifecycle under the runtime and added per-host executor caching
+  - moved MCP tool initialization and execution under the runtime
+
+- updated `aider/tool_processor.py`
+  - reduced `ToolProcessor` to a compatibility facade that delegates to `ToolRuntime`
+  - retained the existing external interface for `Coder` and tests
+
+- updated `tests/test_guardian_tool_processor.py`
+  - added focused delegation coverage showing `ToolProcessor` state flows through to `ToolRuntime`
+  - added focused lifecycle coverage showing SSH executors are cached per host within the runtime
+
+Validation completed:
+
+- command: `.venv/bin/python -m pytest tests/test_guardian_tool_processor.py tests/test_comprehensive_tools.py tests/test_runtime_types.py`
+- result: 55 tests passed
+
+Stage outcome:
+
+- Phase 2 tool execution policy is now owned by a dedicated runtime instead of being embedded directly in `ToolProcessor`
+- `ToolProcessor` is now a compatibility shell instead of the true execution core
+- executor lifecycle ownership has moved closer to the architectural target, especially for SSH reuse
+- the next architectural stage is Phase 3: move broader mutable conversation/runtime fields and orchestration behavior away from facade mutation and toward explicit runtime ownership
+
+### 2026-04-27 8. Phase 3 execution completed
+
+Implemented the runtime-backed session/orchestration slice.
+
+Code changes completed:
+
+- added `aider/agent_runtime.py`
+  - introduced `AgentRuntime` as the owner of conversation-state transitions and runtime-oriented helper operations
+  - moved response accumulation, tool-call accumulation, assistant reply appending, and interrupt message shaping behind the runtime
+
+- updated `aider/coder.py`
+  - wired `AgentRuntime` to the existing `AgentSessionState`
+  - routed `format_messages()`, `process_tool_calls()`, `get_tool_list()`, assistant reply shaping, and in-progress response access through the runtime while preserving the facade API
+
+- updated `aider/agentic_loop.py`
+  - stopped directly mutating response/session state when a real runtime is present
+  - preserved compatibility with unit tests that still inject mock coder objects without a runtime
+
+- updated `aider/stream_handler.py`
+  - moved streaming and non-streaming response accumulation onto the runtime-owned state
+  - preserved compatibility with existing mock-based handler tests and runtime changes to `coder.stream`
+
+- added `tests/test_agent_runtime.py`
+  - covers runtime-owned state transitions, message formatting delegation, and tool-processing delegation
+
+- updated `tests/test_guardian_agentic_loop.py`
+  - added coverage proving the send-message path uses runtime-backed state on a real `Coder`
+
+Validation completed:
+
+- command: `.venv/bin/python -m pytest tests/test_agent_runtime.py tests/test_guardian_agentic_loop.py tests/test_guardian_stream_handler.py tests/test_agentic_loop.py tests/test_stream_handler.py`
+- result: 35 tests passed
+- command: `.venv/bin/python -m pytest tests/test_runtime_types.py tests/test_agent_runtime.py tests/test_guardian_agentic_loop.py tests/test_guardian_stream_handler.py tests/test_agentic_loop.py tests/test_stream_handler.py`
+- result: 41 tests passed
+
+Stage outcome:
+
+- Phase 3 runtime-backed state ownership is now real for the message loop and stream handling path
+- `AgenticLoop` and `StreamHandler` no longer need a real `Coder` instance to be the only owner of mutable conversation state
+- `Coder` remains a compatibility facade, but the orchestration path now routes through an explicit runtime object backed by `AgentSessionState`
+- the next architectural stage is Phase 4: make `AgentRuntime` the primary turn orchestrator and reduce `AgenticLoop` to a thin wrapper or fold it into the runtime entirely
+
+### 2026-04-27 9. Phase 4 execution completed
+
+Implemented the runtime-owned turn orchestration slice.
+
+Code changes completed:
+
+- updated `aider/agent_runtime.py`
+  - moved the main turn loop into `AgentRuntime.run_turn(...)`
+  - runtime now owns retry handling, output-limit handling, interruption shaping, tool-call continuation, and tool-call limit handling for real `Coder` instances
+
+- updated `aider/coder.py`
+  - `send_message()` now delegates directly to `AgentRuntime.run_turn(...)`
+  - `Coder` is now further reduced toward a compatibility facade rather than the primary orchestrator
+
+- updated `aider/agentic_loop.py`
+  - reduced `AgenticLoop` to a compatibility wrapper that delegates to `AgentRuntime` when a real runtime is present
+  - retained the legacy fallback path for mock-based tests and non-runtime callers
+
+- updated `tests/test_agent_runtime.py`
+  - added focused orchestration coverage for `AgentRuntime.run_turn(...)`
+
+- updated `tests/test_agentic_loop.py`
+  - added coverage proving `AgenticLoop.run(...)` delegates to the runtime when available
+
+Validation completed:
+
+- command: `.venv/bin/python -m pytest tests/test_agent_runtime.py tests/test_agentic_loop.py tests/test_guardian_agentic_loop.py`
+- result: 21 tests passed
+- command: `.venv/bin/python -m pytest tests/test_runtime_types.py tests/test_agent_runtime.py tests/test_guardian_agentic_loop.py tests/test_guardian_stream_handler.py tests/test_agentic_loop.py tests/test_stream_handler.py`
+- result: 43 tests passed
+
+Stage outcome:
+
+- Phase 4 makes `AgentRuntime` the primary turn orchestrator for real application flow
+- `AgenticLoop` is no longer the true owner of turn lifecycle logic; it is now a compatibility wrapper for older/mock-oriented call sites
+- `Coder` has moved another step toward a thin facade over the runtime core
+- the next architectural stage is Phase 5: remove dead abstractions, collapse redundant forwarding surfaces, and reconcile protocol definitions with the actual runtime-owned architecture
+
+### 2026-04-27 10. Phase 5 execution completed
+
+Implemented the first dead-abstraction cleanup slice around production orchestration wiring.
+
+Code changes completed:
+
+- updated `aider/coder.py`
+  - removed the dead injected `agentic_loop` dependency from the `Coder` constructor and stored collaborator set
+  - aligned the public import surface so `FinishReasonLength` now comes from the runtime-owned orchestration module instead of the compatibility wrapper
+
+- updated `aider/di.py`
+  - stopped constructing and injecting `AgenticLoop` for real application instances
+  - production `create_coder(...)` wiring now reflects the runtime-owned architecture instead of carrying the dead collaborator
+
+- updated `aider/interfaces.py`
+  - removed the unused `IAgenticLoop` protocol so the protocol layer better matches the current architecture
+
+- updated `tests/test_agent_runtime.py`
+  - added coverage proving a real `Coder` can be created and used without an `agentic_loop` collaborator attached
+
+Validation completed:
+
+- command: `.venv/bin/python -m pytest tests/test_agent_runtime.py tests/test_agentic_loop.py tests/test_guardian_agentic_loop.py tests/test_runtime_types.py`
+- result: 28 tests passed
+- command: `.venv/bin/python -m pytest tests/test_runtime_types.py tests/test_agent_runtime.py tests/test_guardian_agentic_loop.py tests/test_guardian_stream_handler.py tests/test_guardian_tool_processor.py tests/test_agentic_loop.py tests/test_stream_handler.py`
+- result: 64 tests passed
+
+Stage outcome:
+
+- the production collaborator graph no longer carries a dead `AgenticLoop` dependency
+- `AgenticLoop` remains available only as a compatibility wrapper for direct tests and runtime-less callers
+- the protocol layer is closer to the actual runtime-owned architecture instead of describing a collaborator that production no longer uses
+- further Phase 5 cleanup can now focus on other redundant facade/protocol surfaces such as remaining `Coder` forwarding methods and the `ToolProcessor` compatibility shell
+
+### 2026-04-27 11. Phase 5 continuation completed
+
+Executed the next two cleanup slices in sequence and then ran the full regression suite.
+
+Code changes completed:
+
+- updated `aider/coder.py`
+  - moved the remaining tool-facing compatibility properties on `Coder` (`num_tool_calls`, `max_tool_calls`, `mcp_tools`, `backup_manager`, MCP initialization path) to read from `ToolRuntime` instead of the `ToolProcessor` wrapper
+  - retained `coder.tool_processor` only as a compatibility handle
+
+- updated `aider/agent_runtime.py`
+  - switched runtime-owned tool execution delegation from the wrapper to the real `ToolRuntime`
+
+- updated `aider/tool_processor.py`
+  - narrowed `ToolProcessor` into a pure compatibility adapter that can wrap an already-constructed `ToolRuntime`
+  - preserved the legacy constructor path for direct compatibility callers
+
+- updated `aider/di.py`
+  - production wiring now constructs `ToolRuntime` directly and only wraps it in `ToolProcessor` for compatibility exposure on `Coder`
+
+- updated `tests/test_agent_runtime.py`
+  - added regression coverage proving real coder tool-facing properties are backed by `ToolRuntime`
+
+- updated `tests/test_guardian_tool_processor.py`
+  - added regression coverage proving `create_coder(...)` uses the shared `ToolRuntime` instance as the primary tool owner and only exposes it through `coder.tool_processor.runtime` for compatibility
+
+Validation completed:
+
+- command: `.venv/bin/python -m pytest tests/test_agent_runtime.py tests/test_guardian_tool_processor.py tests/test_runtime_types.py`
+- result: 33 tests passed
+- command: `.venv/bin/python -m pytest tests/test_agent_runtime.py tests/test_guardian_tool_processor.py tests/test_runtime_types.py tests/test_guardian_agentic_loop.py tests/test_guardian_stream_handler.py`
+- result: 49 tests passed
+- command: `.venv/bin/python -m pytest`
+- result: 468 passed, 8 skipped
+
+Stage outcome:
+
+- `Coder` now reads tool lifecycle state from the real runtime owner instead of the compatibility shell
+- production dependency wiring no longer uses `ToolProcessor` as the primary tool execution object
+- `ToolProcessor` remains only as a compatibility adapter around `ToolRuntime`
+- the current staged remediation plan through Phase 5 is fully green against the full repository test suite
+
+### 2026-04-27 12. E2E benchmark alignment completed
+
+Aligned the legacy e2e benchmark suite with the current post-remediation architecture and provider contracts.
+
+Code and benchmark changes completed:
+
+- updated `aider/llm/models.py`
+  - normalized internal Anthropic-shaped tool-result messages into OpenAI-compatible `role="tool"` messages before sending them to OpenAI-compatible providers such as Ollama
+
+- updated `tests/test_model_send_openai.py`
+  - added regression coverage for OpenAI/Ollama tool-result message normalization
+
+- updated `aider/ssh_executor.py`
+  - expanded `~` in SSH key paths before invoking `ssh`, fixing the benchmark SSH configuration path handling
+
+- added `tests/test_ssh_executor.py`
+  - added regression coverage for SSH key path expansion
+
+- updated `e2e/run.py`
+  - added per-task model override support while preserving `glm-4.5-air` as the suite default
+
+- updated `e2e/tasks/12_ollama_create_file/task.json`
+  - replaced the old Anthropic-style Ollama env override with the real `OLLAMA_BASE_URL` / `OLLAMA_API_KEY` contract
+  - pinned the task to `ollama/gemma4:26b`
+
+- updated `e2e/tasks/11_ssh_kernel_version/task.json`
+  - changed the task to use a local Docker-backed SSH endpoint at `127.0.0.1:2222`
+  - preloaded `kernel_version.txt` as the file target to reduce model-side ambiguity
+
+- updated `e2e/tasks/11_ssh_kernel_version/setup.py`
+  - made the SSH benchmark self-contained by launching the local `e2e-centos7-ssh-key:latest` container and waiting for the SSH port to become ready
+
+- updated `e2e/tasks/11_ssh_kernel_version/prompt.txt`
+  - clarified that the task should use the configured local SSH test server
+
+- updated `e2e/tasks/09_string_manipulation/task.json`
+  - raised the timeout from `90` to `150` seconds to match observed GLM latency under full-suite load
+
+Validation completed:
+
+- command: `.venv/bin/pytest tests/test_model_send_openai.py -q`
+- result: 11 passed
+- command: `.venv/bin/pytest tests/test_ssh_executor.py -q`
+- result: 1 passed
+- command: `.venv/bin/python e2e/run.py 12_ollama_create_file --keep-tmp`
+- result: PASS
+- command: `.venv/bin/python e2e/run.py 11_ssh_kernel_version --keep-tmp`
+- result: PASS
+- command: `.venv/bin/python e2e/run.py 09_string_manipulation --keep-tmp`
+- result: PASS
+- command: `.venv/bin/python e2e/run.py --keep-tmp`
+- result: 12/12 passed
+
+Stage outcome:
+
+- the legacy e2e suite now matches the current Ollama/OpenAI-compatible integration instead of the obsolete Anthropic-style contract
+- the SSH benchmark no longer depends on an unreachable external host and is now reproducible on this machine
+- the benchmark suite is fully green against the current GLM default model path plus the local Ollama exception task
+
 ## Recommended Architectural Change
 
 Replace the current `Coder`-centered collaborator graph with a typed application core built around an explicit `AgentRuntime`.

@@ -3,13 +3,14 @@ import os
 from aider.coder import Coder
 from aider.file_manager import FileManager
 from aider.message_builder import MessageBuilder
+from aider.tool_runtime import ToolRuntime
 from aider.tool_processor import ToolProcessor
 from aider.stream_handler import StreamHandler
 from aider.slash_command_handler import SlashCommandHandler
-from aider.agentic_loop import AgenticLoop
 from aider.backup import BackupManager
 from aider.linter import Linter
 from aider.edit_applier import EditApplier
+from aider.workspace_service import WorkspaceService
 
 def create_coder(main_model=None, io=None, root=None, dry_run=False,
                  bash_enabled=True, bash_auto_confirm=False, bash_timeout=60,
@@ -21,18 +22,20 @@ def create_coder(main_model=None, io=None, root=None, dry_run=False,
     root = root or os.getcwd()
 
     # Core services
-    file_manager = FileManager(root, io)
+    workspace_service = WorkspaceService(root, io)
+    file_manager = FileManager(root, io, workspace_service=workspace_service)
     backup_manager = BackupManager()
     linter = Linter(io=io)
 
     # Collaborators (dependency order matters)
     message_builder = MessageBuilder(file_manager=file_manager)
     edit_applier = EditApplier(backup_manager, io, linter)
-    tool_processor = ToolProcessor(
+    tool_runtime = ToolRuntime(
         file_manager=file_manager,
         edit_applier=edit_applier,
         io=io,
         root=root,
+        workspace_service=workspace_service,
         dry_run=dry_run,
         bash_enabled=bash_enabled,
         bash_auto_confirm=bash_auto_confirm,
@@ -44,25 +47,19 @@ def create_coder(main_model=None, io=None, root=None, dry_run=False,
         fake_tool_name=kwargs.get("fake_tool_name", "inspect_artifact"),
         fake_tool_response=kwargs.get("fake_tool_response"),
     )
+    tool_processor = ToolProcessor(runtime=tool_runtime)
     stream_handler = StreamHandler(io=io)
     slash_command_handler = SlashCommandHandler(file_manager=file_manager, io=io)
-
-    agentic_loop = AgenticLoop(
-        stream_handler=stream_handler,
-        tool_processor=tool_processor,
-        message_builder=message_builder,
-        io=io,
-    )
 
     return Coder(
         main_model=main_model,
         io=io,
         file_manager=file_manager,
         message_builder=message_builder,
+        tool_runtime=tool_runtime,
         tool_processor=tool_processor,
         stream_handler=stream_handler,
         slash_command_handler=slash_command_handler,
-        agentic_loop=agentic_loop,
         dry_run=dry_run,
         **kwargs,
     )

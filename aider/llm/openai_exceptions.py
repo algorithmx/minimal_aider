@@ -2,7 +2,7 @@
 Exception mapping for OpenAI SDK errors.
 
 Translates OpenAI SDK exception types into a unified ExInfo interface
-compatible with the retry logic in Model.simple_send_with_retries().
+compatible with the retry logic used by the Model class.
 """
 
 import openai

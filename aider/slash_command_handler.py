@@ -6,7 +6,7 @@ Extracted from Coder to isolate UI command responsibilities.
 
 from pathlib import Path
 
-from aider.exceptions import FileOperationError
+from aider.exceptions import FileAccessError, FileOperationError
 from aider.prompts import Prompts
 
 
@@ -79,7 +79,11 @@ class SlashCommandHandler:
 
     def _cmd_add(self, coder, filepath):
         """Add a file to the active context."""
-        abs_path = self.file_manager.abs_root_path(filepath)
+        try:
+            abs_path = self.file_manager.abs_root_path(filepath)
+        except FileAccessError as e:
+            self.io.tool_warning(str(e))
+            return None
 
         if abs_path in self.file_manager.abs_fnames:
             self.io.info(f"'{filepath}' is already in the conversation context.")
@@ -117,7 +121,11 @@ class SlashCommandHandler:
 
     def _cmd_drop(self, coder, filepath):
         """Remove a file from the active context."""
-        abs_path = self.file_manager.abs_root_path(filepath)
+        try:
+            abs_path = self.file_manager.abs_root_path(filepath)
+        except FileAccessError as e:
+            self.io.tool_warning(str(e))
+            return None
 
         if abs_path not in self.file_manager.abs_fnames:
             self.io.tool_warning(f"'{filepath}' is not in the conversation context.")

@@ -7,7 +7,7 @@ import sys
 from io import StringIO
 from pathlib import Path
 from aider.io import InputOutput
-from aider.exceptions import FileOperationError, FileReadError, FileNotFoundError
+from aider.exceptions import FileOperationError, FileReadError, FileNotFoundAiderError
 
 
 class TestInputOutputBasics:
@@ -84,10 +84,10 @@ class TestInputOutputFileOperations:
         assert content == "Hello, World!"
 
     def test_read_text_nonexistent_file(self, tmp_path):
-        """Test reading non-existent file raises FileNotFoundError."""
+        """Test reading non-existent file raises FileNotFoundAiderError."""
         io = InputOutput()
         
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(FileNotFoundAiderError):
             io.read_text(str(tmp_path / "does_not_exist.txt"))
 
     def test_read_text_binary_file(self, tmp_path):
@@ -165,14 +165,12 @@ class TestInputOutputConfirmations:
     def test_confirm_ask_no(self, monkeypatch):
         """Test confirm_ask with "n" response."""
         io = InputOutput(yes_always=False)
-        
+
         monkeypatch.setattr('builtins.input', lambda _: "n")
-        
-        # The InputOutput.confirm_ask always returns True in basic implementation
+
         result = io.confirm_ask("Proceed?")
-        
-        # Basic implementation always returns True
-        assert result is True
+
+        assert result is False
 
 
 class TestInputOutputHistory:
@@ -266,30 +264,6 @@ class TestInputOutputHelpers:
         # Should not raise
         io.rule()
 
-    def test_llm_started(self):
-        """Test llm_started method."""
-        io = InputOutput()
-        
-        # Should not raise
-        io.llm_started()
-
-    def test_get_assistant_mdstream(self):
-        """Test get_assistant_mdstream method."""
-        io = InputOutput()
-        
-        result = io.get_assistant_mdstream()
-        
-        assert result is None
-
-    def test_read_image(self, tmp_path):
-        """Test read_image method."""
-        io = InputOutput()
-        
-        result = io.read_image(str(tmp_path / "nonexistent.png"))
-        
-        assert result is None
-
-
 class TestInputOutputEncoding:
     """Tests for encoding handling."""
 
@@ -356,15 +330,3 @@ class TestInputOutputEdgeCases:
         assert "你好" in captured.out
 
 
-class TestConfirmGroup:
-    """Tests for ConfirmGroup class."""
-
-    def test_confirm_group_init(self):
-        """Test ConfirmGroup initialization."""
-        from aider.io import ConfirmGroup
-        
-        cg = ConfirmGroup()
-        # Should not raise
-        
-        cg = ConfirmGroup(["item1", "item2"])
-        # Should not raise

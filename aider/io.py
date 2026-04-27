@@ -5,11 +5,10 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from rich.console import Console
 from rich.text import Text
 from rich.markdown import Markdown
 
-from aider.exceptions import FileOperationError, FileReadError, raise_from_os_error
+from aider.exceptions import FileOperationError, FileReadError, FileWriteError, raise_from_os_error
 from aider.prompts import Prompts
 from aider.ui.console import console, stderr_console  # Rich console with neutral theme
 
@@ -61,31 +60,6 @@ class DebugLogger:
             self._file.close()
             self._file = None
 
-# ANSI color codes
-class Colors:
-    RESET = "\033[0m"
-    BOLD = "\033[1m"
-    DIM = "\033[2m"
-    # Foreground colors
-    BLACK = "\033[30m"
-    RED = "\033[31m"
-    GREEN = "\033[32m"
-    YELLOW = "\033[33m"
-    BLUE = "\033[34m"
-    MAGENTA = "\033[35m"
-    CYAN = "\033[36m"
-    WHITE = "\033[37m"
-    # Bright colors
-    BRIGHT_BLACK = "\033[90m"   # Gray
-    BRIGHT_RED = "\033[91m"
-    BRIGHT_GREEN = "\033[92m"
-    BRIGHT_YELLOW = "\033[93m"
-    BRIGHT_BLUE = "\033[94m"
-    BRIGHT_MAGENTA = "\033[95m"
-    BRIGHT_CYAN = "\033[96m"
-    BRIGHT_WHITE = "\033[97m"
-
-
 class InputOutput:
     """Input/Output handler with colored output support."""
     
@@ -99,19 +73,8 @@ class InputOutput:
         self.chat_history_file = chat_history_file
         self.multiline_mode = False
         self.placeholder = None
-        self._use_color = pretty and os.environ.get("NO_COLOR") is None
         self.prompts = Prompts.get()
         self.debug_logger = DebugLogger()
-
-    def _colorize(self, text, color):
-        """Apply color if pretty mode is enabled."""
-        if self._use_color:
-            return f"{color}{text}{Colors.RESET}"
-        return text
-
-    def _prefix(self, label, color):
-        """Create a colored prefix label."""
-        return self._colorize(f"[{label}]", color)
 
     # === Standard Output Methods ===
     
@@ -327,7 +290,11 @@ class InputOutput:
             raise KeyboardInterrupt
 
     def confirm_ask(self, msg, subject=None, **kwargs):
-        return True
+        if self.yes_always:
+            return True
+        question = f"{msg} (y/n): "
+        response = input(question).strip().lower()
+        return response in ("y", "yes")
 
     def read_text(self, path):
         """Read text from a file.
@@ -339,7 +306,7 @@ class InputOutput:
             File content as string
             
         Raises:
-            FileNotFoundError: If file doesn't exist
+            FileNotFoundAiderError: If file doesn't exist
             FileAccessError: If permission denied
             FileReadError: If file cannot be read (encoding issues, etc.)
         """
@@ -356,9 +323,18 @@ class InputOutput:
             )
 
     def write_text(self, path, content):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding=self.encoding) as f:
-            f.write(content)
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "w", encoding=self.encoding) as f:
+                f.write(content)
+        except OSError as e:
+            raise_from_os_error(path, e)
+        except UnicodeEncodeError as e:
+            raise FileWriteError(
+                f"Failed to write file: {path}",
+                details=f"Encoding error: {e}",
+                cause=e
+            )
 
     def add_to_input_history(self, msg):
         pass
@@ -386,16 +362,3 @@ class InputOutput:
         else:
             console.print(msg)
 
-    def llm_started(self):
-        pass
-
-    def get_assistant_mdstream(self):
-        return None
-
-    def read_image(self, path):
-        return None
-
-
-class ConfirmGroup:
-    def __init__(self, items=None):
-        pass

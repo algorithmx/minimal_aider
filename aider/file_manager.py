@@ -9,7 +9,7 @@ import mimetypes
 import os
 from pathlib import Path
 
-from aider.exceptions import FileOperationError
+from aider.exceptions import FileAccessError, FileOperationError
 from aider.utils import is_image_file
 
 
@@ -31,9 +31,10 @@ all_fences = [
 class FileManager:
     """Manages file sets, path resolution, and content retrieval."""
 
-    def __init__(self, root, io):
+    def __init__(self, root, io, workspace_service=None):
         self.root = root
         self.io = io
+        self.workspace_service = workspace_service
         self.abs_fnames = set()
         self.abs_read_only_fnames = set()
         self.allowed_fnames = set()
@@ -42,11 +43,26 @@ class FileManager:
 
     def abs_root_path(self, path):
         """Get absolute path. If path is already absolute, return it."""
+        if self.workspace_service is not None:
+            return str(self.workspace_service.resolve_path(path))
+
         p = Path(path)
+        root_path = Path(self.root).resolve()
         if p.is_absolute():
-            return str(p.resolve())
-        res = Path(self.root) / path
-        return str(res.resolve())
+            res = p.resolve()
+        else:
+            res = (root_path / path).resolve()
+
+        # Containment check: ensure resolved path is within project root
+        try:
+            res.relative_to(root_path)
+        except ValueError:
+            raise FileAccessError(
+                f"Path escapes project root: {path}",
+                details=f"Resolved path: {res}"
+            )
+
+        return str(res)
 
     def get_rel_fname(self, fname):
         """Get relative filename from absolute path."""
@@ -110,7 +126,10 @@ class FileManager:
         """Get content of read-only files."""
         prompt = ""
         for fname in self.abs_read_only_fnames:
-            content = self.io.read_text(fname)
+            try:
+                content = self.io.read_text(fname)
+            except FileOperationError:
+                continue
             if content is not None and not is_image_file(fname):
                 relative_fname = self.get_rel_fname(fname)
                 prompt += f"\n{relative_fname}\n{self.fence[0]}\n{content}{self.fence[1]}\n"
@@ -163,9 +182,6 @@ class FileManager:
         """Get all absolute file paths."""
         return set(self.abs_fnames)
 
-    def get_addable_relative_files(self):
-        """Get files that can be added (none without git)."""
-        return []
 
     def get_all_relative_files(self):
         """Get all known files."""

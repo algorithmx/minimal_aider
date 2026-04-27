@@ -24,4 +24,7 @@ class EditApplier:
             return
 
         for fname in edited_files:
-            self.linter.lint(fname)
+            is_valid, errors = self.linter.lint(fname)
+            if not is_valid and errors:
+                formatted = self.linter.format_lint_errors(errors)
+                self.io.tool_warning(f"Lint errors in {fname}:\n{formatted}")

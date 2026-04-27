@@ -104,5 +104,3 @@ def show_messages(messages):
     print(json.dumps(messages, indent=2))
 
 
-def check_pip_install_extra(io, module, prompt, extra):
-    pass

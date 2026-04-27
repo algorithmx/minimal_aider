@@ -24,8 +24,6 @@ from aider.utils import split_chat_history_markdown
 
 from aider.ssh_executor import SSHConfig
 
-from aider.dump import dump  # noqa: F401
-
 
 def load_dotenv_files():
     """Load .env file from current directory."""

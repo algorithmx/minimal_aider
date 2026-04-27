@@ -26,7 +26,7 @@ def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False, pro
         "edit_format": "whole",
         "_get_exceptions": _get_exceptions,
     })()
-    io = InputOutput()
+    io = InputOutput(yes_always=True)
     coder = create_coder(main_model=mock_model, io=io, fnames=fnames or [], root=str(tmp_path), dry_run=dry_run)
     if read_only_fnames:
         for f in read_only_fnames:

@@ -102,7 +102,7 @@ class TestShowSendOutputStreamFinishReason:
 class TestShowSendOutputContent:
     """5. Non-streaming message content sets partial_response_content."""
 
-    def test_message_content(self, tmp_path, capsys):
+    def test_message_content(self, tmp_path):
         coder = _make_coder(tmp_path)
         completion = AdapterCompletion(
             choices=[
@@ -115,8 +115,8 @@ class TestShowSendOutputContent:
         coder.show_send_output(completion)
 
         assert coder.partial_response_content == "non-streaming response"
-        captured = capsys.readouterr()
-        assert "non-streaming response" in captured.out
+        # Output is handled by send()'s finally block via io.ai_output(),
+        # not by show_send_output directly.
 
 
 class TestShowSendOutputToolCalls:

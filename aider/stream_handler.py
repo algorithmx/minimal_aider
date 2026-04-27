@@ -24,11 +24,15 @@ class StreamHandler:
 
     def send(self, coder, messages, model=None, functions=None):
         """Send messages to LLM and stream response."""
+        runtime = coder.__dict__.get("runtime")
         if not model:
             model = coder.main_model
 
-        coder.partial_response_content = ""
-        coder.partial_response_tool_call = []
+        if runtime is not None:
+            runtime.reset_response_state()
+        else:
+            coder.partial_response_content = ""
+            coder.partial_response_tool_call = []
 
         self.io.log_llm_history("TO LLM", str(messages))
 
@@ -75,54 +79,59 @@ class StreamHandler:
 
         except api_ex.exceptions_tuple():
             # Report received tokens even on exception
-            if received_tokens == 0 and coder.partial_response_content:
-                received_tokens = model.token_count(coder.partial_response_content)
+            partial_content = runtime.partial_response_content if runtime is not None else coder.partial_response_content
+            if received_tokens == 0 and partial_content:
+                received_tokens = model.token_count(partial_content)
             self.io.llm_response(received_tokens)
             raise
         except KeyboardInterrupt as kbi:
             # Report received tokens even on interrupt
-            if received_tokens == 0 and coder.partial_response_content:
-                received_tokens = model.token_count(coder.partial_response_content)
+            partial_content = runtime.partial_response_content if runtime is not None else coder.partial_response_content
+            if received_tokens == 0 and partial_content:
+                received_tokens = model.token_count(partial_content)
             self.io.llm_response(received_tokens)
             raise kbi
         except Exception as e:
             # Report received tokens on any other error
-            if received_tokens == 0 and coder.partial_response_content:
-                received_tokens = model.token_count(coder.partial_response_content)
+            partial_content = runtime.partial_response_content if runtime is not None else coder.partial_response_content
+            if received_tokens == 0 and partial_content:
+                received_tokens = model.token_count(partial_content)
             self.io.llm_response(received_tokens)
             self.io.stream_error(str(e))
             raise
         finally:
+            partial_content = runtime.partial_response_content if runtime is not None else coder.partial_response_content
+            partial_tool_calls = runtime.partial_response_tool_call if runtime is not None else coder.partial_response_tool_call
             self.io.log_llm_history(
                 "LLM RESPONSE",
-                format_content("ASSISTANT", coder.partial_response_content),
+                format_content("ASSISTANT", partial_content),
             )
 
-            if coder.partial_response_content:
-                self.io.ai_output(coder.partial_response_content)
+            if partial_content:
+                self.io.ai_output(partial_content)
 
             # Report received tokens after response is complete
             if stream_completed:
-                if received_tokens == 0 and coder.partial_response_content:
-                    received_tokens = model.token_count(coder.partial_response_content)
+                if received_tokens == 0 and partial_content:
+                    received_tokens = model.token_count(partial_content)
 
                 # Check for implicit failures
-                if received_tokens == 0 and not coder.partial_response_content and not coder.partial_response_tool_call:
+                if received_tokens == 0 and not partial_content and not partial_tool_calls:
                     self.io.llm_empty_response()
 
                 self.io.llm_response(received_tokens)
 
             # Log LLM response
             tool_calls_data = []
-            if coder.partial_response_tool_call:
+            if partial_tool_calls:
                 # Extract tool call info from chunks
-                for chunk in coder.partial_response_tool_call:
+                for chunk in partial_tool_calls:
                     if chunk.choices and chunk.choices[0].delta.tool_calls:
                         for tc in chunk.choices[0].delta.tool_calls:
                             tool_calls_data.append(tc)
 
             self.io.log_debug("from_llm", "response", {
-                "content": coder.partial_response_content,
+                "content": partial_content,
                 "tool_calls": tool_calls_data,
                 "received_tokens": received_tokens,
                 "stream_completed": stream_completed
@@ -133,6 +142,7 @@ class StreamHandler:
 
         Returns the estimated token count of received content.
         """
+        runtime = coder.__dict__.get("runtime")
         in_thinking = False
         received_chars = 0
 
@@ -156,13 +166,21 @@ class StreamHandler:
                             if in_thinking:
                                 in_thinking = False
                                 self.io.llm_thinking_complete()
-                            coder.multi_response_content += delta.content
-                            coder.partial_response_content = coder.multi_response_content
+                            if runtime is not None:
+                                runtime.append_response_chunk(delta.content)
+                                current_content = runtime.partial_response_content
+                            else:
+                                coder.multi_response_content += delta.content
+                                coder.partial_response_content = coder.multi_response_content
+                                current_content = coder.partial_response_content
                             received_chars += len(delta.content)
-                            live.update(Text(coder.partial_response_content))
+                            live.update(Text(current_content))
 
                         if delta.tool_calls:
-                            coder.partial_response_tool_call.append(chunk)
+                            if runtime is not None:
+                                runtime.append_partial_tool_call(chunk)
+                            else:
+                                coder.partial_response_tool_call.append(chunk)
 
                         if finish_reason:
                             return received_chars // 4 if received_chars > 0 else 0
@@ -183,13 +201,16 @@ class StreamHandler:
 
         Returns the estimated token count of received content.
         """
+        runtime = coder.__dict__.get("runtime")
         received_chars = 0
         if completion.choices:
             message = completion.choices[0].message
             if message.content:
-                coder.partial_response_content = message.content
+                if runtime is not None:
+                    runtime.set_partial_response_content(message.content)
+                else:
+                    coder.partial_response_content = message.content
                 received_chars = len(message.content)
-                print(message.content)
             if message.tool_calls:
                 # Convert AdapterToolCall objects to dicts for build_tool_call_from_chunks
                 tool_call_dicts = []
@@ -205,7 +226,7 @@ class StreamHandler:
                     })
                     # Count tool call arguments toward received tokens
                     received_chars += len(tc.function.arguments) if tc.function.arguments else 0
-                coder.partial_response_tool_call = [
+                chunks = [
                     AdapterStreamChunk(
                         choices=[
                             AdapterStreamChoice(
@@ -214,6 +235,10 @@ class StreamHandler:
                         ]
                     )
                 ]
+                if runtime is not None:
+                    runtime.set_partial_tool_calls(chunks)
+                else:
+                    coder.partial_response_tool_call = chunks
 
         # Return token estimate (~4 chars per token)
         return received_chars // 4 if received_chars > 0 else 0

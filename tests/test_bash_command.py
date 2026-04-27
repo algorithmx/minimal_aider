@@ -235,9 +235,10 @@ class TestDangerousPatternDetection:
         assert reason == "recursive deletion"
 
     def test_all_patterns_have_descriptions(self):
-        for pattern, reason in DANGEROUS_PATTERNS:
+        for pattern, reason, flags in DANGEROUS_PATTERNS:
             assert pattern
             assert reason
+            assert flags is not None
 
 
 class TestCommandResultFormatting:

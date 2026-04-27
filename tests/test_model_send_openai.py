@@ -122,6 +122,31 @@ class TestSendCompletionOpenAIKwargs:
         )
         assert isinstance(hash_obj, hashlib.sha1().__class__)
 
+    def test_tool_result_messages_are_normalized_for_openai(self, model, mock_client):
+        model.send_completion_openai(
+            messages=[
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                }]},
+                {"role": "user", "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "call-1",
+                    "content": "file contents",
+                }]},
+            ],
+            functions=None,
+            stream=False,
+        )
+        call_kwargs = mock_client.chat.completions.create.call_args.kwargs
+        assert call_kwargs["messages"][0]["role"] == "assistant"
+        assert call_kwargs["messages"][1] == {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": "file contents",
+        }
+
 
 class TestSendCompletionOpenAIStreaming:
     """Test streaming branch."""

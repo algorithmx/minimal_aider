@@ -1,8 +1,8 @@
 """
-Refactor guardian tests for Coder.send_message agentic loop.
+Guardian tests for the agentic loop backed by AgentRuntime.
 
-These tests exercise the send_message method directly on the Coder class,
-providing a safety net for a future extraction to an AgenticLoop class.
+These tests exercise the turn lifecycle through Coder.send_message(), which
+delegates to AgentRuntime.run_turn() — the authoritative agentic core.
 """
 
 import pytest
@@ -35,6 +35,20 @@ class TestSendMessageNoToolCalls:
         assert coder.cur_messages[0] == {"role": "user", "content": "hello"}
         # Assistant reply added
         assert coder.cur_messages[-1] == {"role": "assistant", "content": "mock response"}
+
+    def test_send_message_uses_runtime_backed_state(self, tmp_path, monkeypatch):
+        coder = _make_coder(tmp_path)
+
+        def mock_send(messages):
+            coder.runtime.multi_response_content = "runtime response"
+            yield from []
+
+        monkeypatch.setattr(coder, "send", mock_send)
+
+        list(coder.send_message("hello"))
+
+        assert coder.runtime.cur_messages[0] == {"role": "user", "content": "hello"}
+        assert coder.runtime.cur_messages[-1] == {"role": "assistant", "content": "runtime response"}
 
 
 class TestSendMessageWithToolCalls:
@@ -181,3 +195,22 @@ class TestSendMessageWantsToContinue:
             if m["role"] == "user" and "Go ahead" in m.get("content", "")
         ]
         assert len(go_ahead_msgs) == 1
+
+
+class TestSendMessageGenericException:
+    """7. Unexpected exceptions during send report error and return."""
+
+    def test_send_message_unexpected_error_returns(self, tmp_path, monkeypatch, capsys):
+        coder = _make_coder(tmp_path)
+
+        def mock_send(messages):
+            raise ValueError("unexpected error")
+            yield
+
+        monkeypatch.setattr(coder, "send", mock_send)
+
+        list(coder.send_message("hello"))
+
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "unexpected error" in combined or "Unexpected" in combined

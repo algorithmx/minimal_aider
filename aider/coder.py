@@ -16,32 +16,25 @@ import time
 from pathlib import Path
 from typing import Optional
 
-try:
-    from mcp import ClientSession
-    from mcp._version import __version__ as mcp_version
-
-    HAS_MCP = True
-except ImportError:
-    HAS_MCP = False
 
 from aider.interfaces import (
     IFileManager,
     IMessageBuilder,
-    IToolProcessor,
-    IAgenticLoop,
     IStreamHandler,
     ISlashCommandHandler,
     ILLMClient,
 )
 from aider.prompts import Prompts
+from aider.runtime_types import AgentSessionState
+from aider.agent_runtime import AgentRuntime
 from aider.file_manager import FileManager
 from aider.message_builder import MessageBuilder, ChatChunks
 from aider.tool_processor import ToolProcessor
+from aider.exceptions import FileAccessError
 from aider.stream_handler import StreamHandler
 from aider.slash_command_handler import SlashCommandHandler
-from aider.agentic_loop import AgenticLoop, FinishReasonLength
+from aider.agent_runtime import FinishReasonLength
 
-from aider.dump import dump  # noqa: F401
 from aider.shell_cmd_parser import extract_shell_commands
 from aider.bash_executor import BashExecutor
 
@@ -138,10 +131,10 @@ class Coder:
         io,
         file_manager: IFileManager,
         message_builder: IMessageBuilder,
-        tool_processor: IToolProcessor,
         stream_handler: IStreamHandler,
         slash_command_handler: ISlashCommandHandler,
-        agentic_loop: IAgenticLoop,
+        tool_runtime=None,
+        tool_processor=None,
         fnames=None,
         allowed_fnames=None,
         read_only_fnames=None,
@@ -163,6 +156,9 @@ class Coder:
         total_tokens_received=0,
         mcp_servers=None,
         llm_client: Optional[ILLMClient] = None,
+            fake_tool_enabled=False,
+            fake_tool_name="inspect_artifact",
+            fake_tool_response=None,
     ):
         """
         Initialize Coder with all dependencies injected.
@@ -175,10 +171,9 @@ class Coder:
             io: InputOutput instance for user interaction
             file_manager: IFileManager implementation for file operations
             message_builder: IMessageBuilder implementation for message formatting
-            tool_processor: IToolProcessor implementation for tool execution
+            tool_runtime: Tool runtime implementation for tool execution
             stream_handler: IStreamHandler implementation for streaming
             slash_command_handler: ISlashCommandHandler implementation for commands
-            agentic_loop: IAgenticLoop implementation for the main loop
             llm_client: Optional ILLMClient for dependency injection
             ... (other parameters)
         """
@@ -190,10 +185,15 @@ class Coder:
         # All collaborators are injected - no hidden instantiation
         self.file_manager = file_manager
         self.message_builder = message_builder
-        self.tool_processor = tool_processor
+        if tool_runtime is None and tool_processor is not None:
+            tool_runtime = getattr(tool_processor, "runtime", tool_processor)
+        self.tool_runtime = tool_runtime
         self.stream_handler = stream_handler
         self.slash_command_handler = slash_command_handler
-        self.agentic_loop = agentic_loop
+        self.tool_processor = tool_processor
+
+        if self.tool_runtime is None:
+            raise ValueError("tool_runtime or tool_processor is required")
 
         self.stream = stream and main_model.streaming
 
@@ -206,24 +206,37 @@ class Coder:
 
         self.ignore_mentions = ignore_mentions or set()
 
-        self.cur_messages = list(cur_messages) if cur_messages else []
-        self.done_messages = list(done_messages) if done_messages else []
+        self._state = AgentSessionState(
+            cur_messages=list(cur_messages) if cur_messages else [],
+            done_messages=list(done_messages) if done_messages else [],
+        )
+        self.runtime = AgentRuntime(
+            state=self._state,
+            main_model=self.main_model,
+            message_builder=self.message_builder,
+            tool_runtime=self.tool_runtime,
+            io=self.io,
+            stream=self.stream,
+            add_cache_headers=self.add_cache_headers,
+        )
 
         # Initialize per-instance mutable state
         self.functions = None
         self.last_keyboard_interrupt = None
 
-        self.aider_edited_files = set()
-        self.partial_response_content = ""
-        self.partial_response_tool_call = []
-        self.multi_response_content = ""
         self.suggest_shell_commands = True
         self.shell_commands = []
 
         # Process allowed_fnames (files specified on CLI - allowed but not auto-added to context)
         all_allowed = (fnames or []) + (allowed_fnames or [])
         for fname in all_allowed:
-            fname = Path(fname)
+            try:
+                abs_fname = self.file_manager.abs_root_path(fname)
+            except FileAccessError as e:
+                self.io.tool_warning(str(e))
+                continue
+
+            fname = Path(abs_fname)
             if not fname.exists():
                 from aider.utils import touch_file
 
@@ -239,8 +252,7 @@ class Coder:
                 self.io.tool_warning(p.errors.skipping_not_file.format(fname=fname))
                 continue
 
-            fname = str(fname.resolve())
-            self.file_manager.allowed_fnames.add(fname)
+            self.file_manager.allowed_fnames.add(str(fname.resolve()))
 
         # Show files available from CLI
         if self.file_manager.allowed_fnames:
@@ -249,7 +261,11 @@ class Coder:
         # Add read-only files
         if read_only_fnames:
             for fname in read_only_fnames:
-                abs_fname = self.file_manager.abs_root_path(fname)
+                try:
+                    abs_fname = self.file_manager.abs_root_path(fname)
+                except FileAccessError as e:
+                    self.io.tool_warning(str(e))
+                    continue
                 if os.path.exists(abs_fname):
                     self.file_manager.abs_read_only_fnames.add(abs_fname)
                 else:
@@ -282,28 +298,79 @@ class Coder:
 
     @property
     def num_tool_calls(self):
-        return self.tool_processor.num_tool_calls
+        return self.tool_runtime.num_tool_calls
 
     @num_tool_calls.setter
     def num_tool_calls(self, value):
-        self.tool_processor.num_tool_calls = value
+        self.tool_runtime.num_tool_calls = value
 
     @property
     def max_tool_calls(self):
-        return self.tool_processor.max_tool_calls
+        return self.tool_runtime.max_tool_calls
 
     @max_tool_calls.setter
     def max_tool_calls(self, value):
-        self.tool_processor.max_tool_calls = value
+        self.tool_runtime.max_tool_calls = value
 
     @property
     def mcp_tools(self):
-        return self.tool_processor.mcp_tools
+        return self.tool_runtime.mcp_tools
 
-        self.tool_processor.dry_run = value
     @mcp_tools.setter
     def mcp_tools(self, value):
-        self.tool_processor.mcp_tools = value
+        self.tool_runtime.mcp_tools = value
+
+    @property
+    def state(self):
+        return self._state
+
+    @property
+    def cur_messages(self):
+        return self._state.cur_messages
+
+    @cur_messages.setter
+    def cur_messages(self, value):
+        self._state.cur_messages = value
+
+    @property
+    def done_messages(self):
+        return self._state.done_messages
+
+    @done_messages.setter
+    def done_messages(self, value):
+        self._state.done_messages = value
+
+    @property
+    def partial_response_content(self):
+        return self._state.partial_response_content
+
+    @partial_response_content.setter
+    def partial_response_content(self, value):
+        self._state.partial_response_content = value
+
+    @property
+    def partial_response_tool_call(self):
+        return self._state.partial_response_tool_call
+
+    @partial_response_tool_call.setter
+    def partial_response_tool_call(self, value):
+        self._state.partial_response_tool_call = value
+
+    @property
+    def multi_response_content(self):
+        return self._state.multi_response_content
+
+    @multi_response_content.setter
+    def multi_response_content(self, value):
+        self._state.multi_response_content = value
+
+    @property
+    def aider_edited_files(self):
+        return self._state.aider_edited_files
+
+    @aider_edited_files.setter
+    def aider_edited_files(self, value):
+        self._state.aider_edited_files = value
 
     # --- Property delegations for backward compatibility during refactoring ---
     # These delegate to FileManager so existing tests and code keep working.
@@ -359,7 +426,7 @@ class Coder:
     @property
     def backup_manager(self):
         """Backward compatibility: delegate to edit_applier's backup_manager."""
-        return self.tool_processor.edit_applier.backup_manager
+        return self.tool_runtime.edit_applier.backup_manager
 
     # --- Delegating methods to FileManager ---
 
@@ -387,9 +454,6 @@ class Coder:
     def get_inchat_relative_files(self):
         return self.file_manager.get_inchat_relative_files()
 
-    def get_addable_relative_files(self):
-        return self.file_manager.get_addable_relative_files()
-
     def get_all_relative_files(self):
         return self.file_manager.get_all_relative_files()
 
@@ -412,10 +476,7 @@ class Coder:
 
     def format_messages(self):
         """Format all messages for the LLM."""
-        return self.message_builder.format_messages(
-            self.main_model, self.done_messages, self.cur_messages,
-            add_cache_headers=self.add_cache_headers,
-        )
+        return self.runtime.format_messages()
 
     def check_tokens(self, messages):
         """Check if messages fit within token limits."""
@@ -442,23 +503,21 @@ class Coder:
 
     def send_message(self, inp):
         """Main message sending logic (the agentic loop)."""
-        yield from self.agentic_loop.run(self, inp)
+        yield from self.runtime.run_turn(self, inp)
 
     def process_tool_calls(self, tool_call_response):
         """Process tool calls via ToolProcessor."""
-        return self.tool_processor.process_tool_calls(
-            tool_call_response, self.cur_messages, self.aider_edited_files
-        )
+        return self.runtime.process_tool_calls(tool_call_response)
 
     def initialize_mcp_tools(self):
         """Initialize MCP tools via ToolProcessor."""
-        self.tool_processor.initialize_mcp_tools(self.mcp_servers)
+        self.tool_runtime.initialize_mcp_tools(self.mcp_servers)
         # Sync mcp_tools back for backward compatibility
-        self.mcp_tools = self.tool_processor.mcp_tools
+        self.mcp_tools = self.tool_runtime.mcp_tools
 
     def get_tool_list(self):
         """Get tool list via ToolProcessor."""
-        return self.tool_processor.get_tool_list()
+        return self.runtime.get_tool_list()
 
     def show_exhausted_error(self):
         """Show error when token limit is exhausted."""
@@ -487,14 +546,7 @@ class Coder:
 
     def add_assistant_reply_to_cur_messages(self):
         """Add assistant reply to current messages."""
-        # Add message even if content is empty (None or "") to maintain conversation flow
-        content = self.partial_response_content
-        if content is None:
-            content = ""
-
-        self.cur_messages += [
-            dict(role="assistant", content=content)
-        ]
+        self.runtime.append_assistant_reply()
 
     def move_back_cur_messages(self, message):
         """Move current messages to done messages."""
@@ -510,7 +562,7 @@ class Coder:
 
     def get_multi_response_content_in_progress(self, final=False):
         """Get accumulated response content."""
-        return self.multi_response_content
+        return self.runtime.get_multi_response_content_in_progress(final)
 
     def send(self, messages, model=None, functions=None):
         """Send messages to LLM and stream response."""

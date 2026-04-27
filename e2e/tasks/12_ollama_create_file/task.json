@@ -1,11 +1,12 @@
 {
-    "description": "Create a new Python file using Ollama (gemma4:26b) via Anthropic SDK",
+    "description": "Create a new Python file using Ollama (gemma4:26b) via the OpenAI-compatible Ollama client",
     "category": "file_creation",
     "difficulty": 1,
     "files_to_add": ["stats.py"],
+    "model": "ollama/gemma4:26b",
     "timeout": 180,
     "env": {
-        "ANTHROPIC_BASE_URL": "http://localhost:11434",
-        "ANTHROPIC_API_KEY": "ollama"
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "OLLAMA_API_KEY": "ollama"
     }
 }

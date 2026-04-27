@@ -42,9 +42,7 @@ from aider.llm import (  # noqa: F401
     register_models,
     # Reasoning
     REASONING_TAG,
-    format_reasoning_content,
     remove_reasoning_content,
-    replace_reasoning_tags,
     # Utils
     sanity_check_messages,
     # OpenAI/Ollama

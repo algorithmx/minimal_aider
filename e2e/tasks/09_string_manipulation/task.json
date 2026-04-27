@@ -3,5 +3,5 @@
     "category": "bug_fix",
     "difficulty": 2,
     "files_to_add": ["formatter.py"],
-    "timeout": 90
+    "timeout": 150
 }

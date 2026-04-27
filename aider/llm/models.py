@@ -7,6 +7,7 @@ interacting with Anthropic and OpenAI-compatible APIs (including Ollama).
 
 import hashlib
 import json
+import logging
 import math
 import os
 import time
@@ -81,8 +82,8 @@ try:
     model_settings_list = yaml.safe_load(model_settings_path.read_text())
     for model_settings_dict in model_settings_list:
         MODEL_SETTINGS.append(ModelSettings(**model_settings_dict))
-except Exception:
-    pass
+except Exception as e:
+    logging.warning(f"Failed to load model settings: {e}")
 
 
 class ModelInfoManager:
@@ -105,6 +106,32 @@ class ModelInfoManager:
 
 
 model_info_manager = ModelInfoManager()
+
+
+def _normalize_openai_messages(messages):
+    """Translate internal tool-result messages into OpenAI-compatible form."""
+    normalized = []
+    for msg in messages:
+        role = msg.get("role")
+        content = msg.get("content")
+
+        if role == "user" and isinstance(content, list):
+            tool_results = [
+                block for block in content
+                if isinstance(block, dict) and block.get("type") == "tool_result"
+            ]
+            if tool_results and len(tool_results) == len(content):
+                for block in tool_results:
+                    normalized.append({
+                        "role": "tool",
+                        "tool_call_id": block.get("tool_use_id", ""),
+                        "content": block.get("content", ""),
+                    })
+                continue
+
+        normalized.append(msg)
+
+    return normalized
 
 
 def _detect_provider(model_name, base_url=None):
@@ -611,10 +638,11 @@ class Model(ModelSettings):
             openai_tools = _convert_tools_to_openai(tools)
             kwargs["tools"] = existing + openai_tools
 
+        normalized_messages = _normalize_openai_messages(messages)
+        kwargs["messages"] = normalized_messages
+
         key = json.dumps(kwargs, sort_keys=True).encode()
         hash_object = hashlib.sha1(key)
-
-        kwargs["messages"] = messages
 
         client = self._get_llm_client()
 
@@ -633,43 +661,6 @@ class Model(ModelSettings):
             from aider.llm.openai_exceptions import OpenAIExceptions
             return OpenAIExceptions()
         return AnthropicExceptions()
-
-    def simple_send_with_retries(self, messages):
-        """Simple send with retry logic."""
-        api_ex = self._get_exceptions()
-        retry_delay = 0.125
-
-        while True:
-            try:
-                kwargs = {
-                    "messages": messages,
-                    "functions": None,
-                    "stream": False,
-                }
-
-                _hash, response = self.send_completion(**kwargs)
-                if not response or not response.choices:
-                    return None
-                res = response.choices[0].message.content
-                return remove_reasoning_content(res, self.reasoning_tag)
-
-            except api_ex.exceptions_tuple() as err:
-                ex_info = api_ex.get_ex_info(err)
-                print(str(err))
-                if ex_info.description:
-                    print(ex_info.description)
-                should_retry = ex_info.retry
-                if should_retry:
-                    retry_delay *= 2
-                    if retry_delay > RETRY_TIMEOUT:
-                        should_retry = False
-                if not should_retry:
-                    return None
-                print(f"Retrying in {retry_delay:.1f} seconds...")
-                time.sleep(retry_delay)
-                continue
-            except AttributeError:
-                return None
 
 
 def register_models(model_settings_fnames):

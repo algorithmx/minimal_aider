@@ -98,7 +98,7 @@ def run_task(task_dir, meta, env, model=None, keep_tmp=False):
             }
 
         # 2. Build aider invocation
-        model = model or DEFAULT_MODEL
+        model = model or meta.get("model") or DEFAULT_MODEL
         files_to_add = meta.get("files_to_add", [])
         aider_args = [
             str(VENV_PYTHON), "-m", AIDER_MODULE,
@@ -231,8 +231,9 @@ def main():
         return 1
 
     env = build_env()
-    model = args.model or DEFAULT_MODEL
-    print(f"Running {len(task_dirs)} task(s) with model={model}...\n")
+    model = args.model
+    effective_model = model or DEFAULT_MODEL
+    print(f"Running {len(task_dirs)} task(s) with default model={effective_model}...\n")
 
     results = []
     for td in task_dirs:

@@ -3,8 +3,6 @@ Simple file backup system for undo capability.
 Replaces git-based undo since we removed git dependency.
 """
 
-import json
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -125,7 +123,9 @@ class BackupManager:
                 if backup["exists"]:
                     if backup["content"] is not None:
                         Path(fp).write_text(backup["content"], encoding="utf-8")
-                    results.append((fp, True, "Restored"))
+                        results.append((fp, True, "Restored"))
+                    else:
+                        results.append((fp, False, "Not restored (binary/unreadable file)"))
                 else:
                     # File didn't exist before - remove it
                     if Path(fp).exists():
@@ -172,96 +172,3 @@ class BackupManager:
         """Clear all session backups."""
         self.session_backups = {}
         self.last_operation_files = []
-    
-    def save_persistent_backup(self, filepath, backup_name=None):
-        """
-        Save a backup to persistent storage.
-        
-        Args:
-            filepath: File to backup
-            backup_name: Name for this backup (default: timestamp)
-        """
-        path = Path(filepath)
-        if not path.exists():
-            return False
-        
-        if backup_name is None:
-            backup_name = datetime.now().strftime("%Y%m%d_%H%M%S")
-        
-        backup_subdir = self.backup_dir / path.name
-        backup_subdir.mkdir(parents=True, exist_ok=True)
-        
-        backup_path = backup_subdir / f"{backup_name}{path.suffix}"
-        
-        try:
-            shutil.copy2(filepath, backup_path)
-            
-            # Save metadata
-            meta_path = backup_subdir / f"{backup_name}.json"
-            meta = {
-                "timestamp": datetime.now().isoformat(),
-                "original_path": str(path.absolute()),
-                "backup_path": str(backup_path),
-            }
-            meta_path.write_text(json.dumps(meta, indent=2))
-            return True
-        except IOError:
-            return False
-    
-    def list_persistent_backups(self, filepath):
-        """
-        List available persistent backups for a file.
-        
-        Args:
-            filepath: Original file path
-            
-        Returns:
-            List of (backup_name, timestamp, backup_path) tuples
-        """
-        path = Path(filepath)
-        backup_subdir = self.backup_dir / path.name
-        
-        if not backup_subdir.exists():
-            return []
-        
-        backups = []
-        for meta_file in backup_subdir.glob("*.json"):
-            try:
-                meta = json.loads(meta_file.read_text())
-                backups.append((
-                    meta_file.stem,
-                    meta.get("timestamp", "unknown"),
-                    meta.get("backup_path", "unknown")
-                ))
-            except (json.JSONDecodeError, IOError):
-                continue
-        
-        backups.sort(key=lambda x: x[1], reverse=True)
-        return backups
-    
-    def restore_persistent_backup(self, filepath, backup_name):
-        """
-        Restore from a persistent backup.
-        
-        Args:
-            filepath: File to restore
-            backup_name: Name of backup to restore
-            
-        Returns:
-            True if successful
-        """
-        path = Path(filepath)
-        backup_subdir = self.backup_dir / path.name
-        backup_path = backup_subdir / f"{backup_name}{path.suffix}"
-        
-        if not backup_path.exists():
-            return False
-        
-        try:
-            # Backup current state first
-            self.backup_file(filepath)
-            
-            shutil.copy2(backup_path, filepath)
-            return True
-        except IOError:
-            return False

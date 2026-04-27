@@ -1,2 +1,0 @@
-def dump(*args):
-    pass

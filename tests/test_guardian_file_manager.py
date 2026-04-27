@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from aider.exceptions import FileAccessError
 from tests.helpers import _make_coder
 
 
@@ -25,19 +26,25 @@ class TestAbsRootPath:
         result = coder.abs_root_path("foo.py")
         assert result == os.path.join(str(tmp_path), "foo.py")
 
-    def test_abs_root_path_absolute(self, tmp_path):
-        """Absolute path passes through unchanged (modulo resolve)."""
+    def test_abs_root_path_absolute_in_root(self, tmp_path):
+        """Absolute in-root path passes through unchanged (modulo resolve)."""
         coder = _make_coder(tmp_path)
         abs_path = str(tmp_path / "bar.py")
         result = coder.abs_root_path(abs_path)
         assert result == str(Path(abs_path).resolve())
 
-    def test_abs_root_path_dotdot(self, tmp_path):
-        """../sibling/file.py resolves correctly relative to root."""
+    def test_abs_root_path_absolute_outside_root_rejected(self, tmp_path):
+        """Absolute out-of-root path is rejected."""
         coder = _make_coder(tmp_path)
-        result = coder.abs_root_path("../sibling/file.py")
-        expected = str((Path(tmp_path) / ".." / "sibling" / "file.py").resolve())
-        assert result == expected
+        abs_path = str((tmp_path.parent / "bar.py").resolve())
+        with pytest.raises(FileAccessError):
+            coder.abs_root_path(abs_path)
+
+    def test_abs_root_path_dotdot_rejected(self, tmp_path):
+        """../sibling/file.py is rejected instead of escaping root."""
+        coder = _make_coder(tmp_path)
+        with pytest.raises(FileAccessError):
+            coder.abs_root_path("../sibling/file.py")
 
 
 # ===================================================================
@@ -247,15 +254,6 @@ class TestFileListingMethods:
 
         result = coder.get_all_abs_files()
         assert result == {str(f)}
-
-    def test_get_addable_relative_files(self, tmp_path):
-        """Always returns empty list — no git repo discovery is implemented."""
-        coder = _make_coder(tmp_path)
-        assert coder.get_addable_relative_files() == []
-        # Even with files present, returns empty (by design)
-        f = tmp_path / "x.py"
-        f.write_text("x")
-        assert coder.get_addable_relative_files() == []
 
     def test_get_all_relative_files(self, tmp_path):
         """Returns the same set of files as get_inchat_relative_files."""

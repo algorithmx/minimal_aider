@@ -3,9 +3,7 @@ Comprehensive tests for backup module.
 """
 
 import pytest
-import json
 from pathlib import Path
-from datetime import datetime
 from aider.backup import BackupManager
 
 
@@ -315,89 +313,6 @@ class TestClearSession:
         assert bm.can_undo() is False
         assert not bm.session_backups
 
-
-class TestPersistentBackup:
-    """Tests for persistent backup functionality."""
-
-    def test_save_persistent_backup(self, tmp_path):
-        """Test saving a persistent backup."""
-        test_file = tmp_path / "test.txt"
-        test_file.write_text("content")
-        
-        backup_dir = tmp_path / "backups"
-        bm = BackupManager(backup_dir=str(backup_dir))
-        
-        result = bm.save_persistent_backup(str(test_file), "v1")
-        
-        assert result is True
-        assert (backup_dir / "test.txt" / "v1.txt").exists()
-        assert (backup_dir / "test.txt" / "v1.json").exists()
-
-    def test_list_persistent_backups(self, tmp_path):
-        """Test listing persistent backups."""
-        test_file = tmp_path / "test.txt"
-        test_file.write_text("content")
-        
-        backup_dir = tmp_path / "backups"
-        bm = BackupManager(backup_dir=str(backup_dir))
-        
-        bm.save_persistent_backup(str(test_file), "v1")
-        bm.save_persistent_backup(str(test_file), "v2")
-        
-        backups = bm.list_persistent_backups(str(test_file))
-        
-        assert len(backups) == 2
-        assert backups[0][0] in ["v1", "v2"]
-        assert backups[1][0] in ["v1", "v2"]
-
-    def test_restore_persistent_backup(self, tmp_path):
-        """Test restoring from persistent backup."""
-        test_file = tmp_path / "test.txt"
-        test_file.write_text("original")
-        
-        backup_dir = tmp_path / "backups"
-        bm = BackupManager(backup_dir=str(backup_dir))
-        
-        bm.save_persistent_backup(str(test_file), "v1")
-        
-        # Modify
-        test_file.write_text("modified")
-        
-        # Restore
-        result = bm.restore_persistent_backup(str(test_file), "v1")
-        
-        assert result is True
-        assert test_file.read_text() == "original"
-
-    def test_restore_nonexistent_backup(self, tmp_path):
-        """Test restoring a backup that doesn't exist."""
-        test_file = tmp_path / "test.txt"
-        test_file.write_text("content")
-        
-        backup_dir = tmp_path / "backups"
-        bm = BackupManager(backup_dir=str(backup_dir))
-        
-        result = bm.restore_persistent_backup(str(test_file), "nonexistent")
-        
-        assert result is False
-
-    def test_persistent_backup_metadata(self, tmp_path):
-        """Test that backup metadata is saved correctly."""
-        test_file = tmp_path / "test.txt"
-        test_file.write_text("content")
-        
-        backup_dir = tmp_path / "backups"
-        bm = BackupManager(backup_dir=str(backup_dir))
-        
-        bm.save_persistent_backup(str(test_file), "v1")
-        
-        meta_path = backup_dir / "test.txt" / "v1.json"
-        with open(meta_path) as f:
-            metadata = json.load(f)
-        
-        assert "timestamp" in metadata
-        assert "original_path" in metadata
-        assert "backup_path" in metadata
 
 
 class TestEdgeCases:

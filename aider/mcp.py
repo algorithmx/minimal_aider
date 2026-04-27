@@ -39,10 +39,22 @@ class McpServer:
 
         logging.info(f"Establishing new connection to MCP server: {self.name}")
         command = self.config["command"]
+
+        # Build minimal env whitelist — avoid leaking parent env vars
+        # (API keys, SSH agent, tokens) to MCP subprocess
+        env = {}
+        for key in ("PATH", "HOME"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        # Apply any explicit env overrides from MCP config
+        config_env = self.config.get("env")
+        if config_env:
+            env.update(config_env)
+
         server_params = StdioServerParameters(
             command=command,
             args=self.config.get("args"),
-            env={**os.environ, **self.config["env"]} if self.config.get("env") else None,
+            env=env,
         )
 
         try:

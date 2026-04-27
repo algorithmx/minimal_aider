@@ -66,6 +66,22 @@ class TestProcessToolCallsReadFileDenied:
         content_block = tool_result_msg["content"][0]
         assert "Access denied" in content_block["content"]
 
+    def test_process_tool_calls_read_file_escape_denied(self, tmp_path):
+        outside = tmp_path.parent / "secret.py"
+        outside.write_text("secret = 42\n")
+
+        coder = _make_coder(tmp_path)
+
+        tc = _make_tool_call("read_file", {"path": "../secret.py"})
+        resp = _make_tool_call_response([tc])
+
+        result = coder.process_tool_calls(resp)
+
+        assert result is True
+        tool_result_msg = coder.cur_messages[-1]
+        content_block = tool_result_msg["content"][0]
+        assert "outside workspace root" in content_block["content"]
+
 
 class TestProcessToolCallsReadFileNotFound:
     """4. read_file on a non-existent file returns 'does not exist' error."""
@@ -155,9 +171,59 @@ class TestProcessToolCallsCreateFile:
         assert new_file.read_text() == "x = 1\n"
         assert str(new_file) in coder.abs_fnames
 
+    def test_process_tool_calls_create_file_escape_denied(self, tmp_path):
+        coder = _make_coder(tmp_path)
+
+        tc = _make_tool_call(
+            "create_file",
+            {"path": "../brand_new.py", "content": "x = 1\n"},
+        )
+        resp = _make_tool_call_response([tc])
+
+        result = coder.process_tool_calls(resp)
+
+        assert result is True
+        assert not (tmp_path.parent / "brand_new.py").exists()
+        tool_result_msg = coder.cur_messages[-1]
+        content_block = tool_result_msg["content"][0]
+        assert "outside workspace root" in content_block["content"]
+
+
+class TestProcessToolCallsPathContainmentOrdering:
+    """8. Escaped edit paths are rejected before backup side effects."""
+
+    def test_str_replace_escape_rejected_before_backup(self, tmp_path):
+        outside = tmp_path.parent / "edit_me.py"
+        outside.write_text("x = 1\n")
+
+        coder = _make_coder(tmp_path)
+        calls = []
+        original_backup = coder.backup_manager.backup_file
+
+        def tracking_backup(path):
+            calls.append(path)
+            return original_backup(path)
+
+        coder.backup_manager.backup_file = tracking_backup
+
+        tc = _make_tool_call(
+            "str_replace",
+            {"path": "../edit_me.py", "old_str": "x = 1", "new_str": "x = 2"},
+        )
+        resp = _make_tool_call_response([tc])
+
+        result = coder.process_tool_calls(resp)
+
+        assert result is True
+        assert calls == []
+        assert outside.read_text() == "x = 1\n"
+        tool_result_msg = coder.cur_messages[-1]
+        content_block = tool_result_msg["content"][0]
+        assert "outside workspace root" in content_block["content"]
+
 
 class TestProcessToolCallsToolLimit:
-    """8. When num_tool_calls >= max_tool_calls, process_tool_calls returns False."""
+    """9. When num_tool_calls >= max_tool_calls, process_tool_calls returns False."""
 
     def test_process_tool_calls_tool_limit(self, tmp_path):
         coder = _make_coder(tmp_path)
@@ -176,7 +242,7 @@ class TestProcessToolCallsToolLimit:
 
 
 class TestProcessToolCallsMixed:
-    """9. Both read_file and str_replace in same response."""
+    """10. Both read_file and str_replace in same response."""
 
     def test_process_tool_calls_mixed(self, tmp_path):
         read_f = tmp_path / "read_me.py"
@@ -214,8 +280,32 @@ class TestProcessToolCallsMixed:
         assert "Successfully edited" in all_content
 
 
+class TestProcessToolCallsMalformedJson:
+    """11. Malformed tool-call JSON yields one failed tool result instead of crashing."""
+
+    def test_process_tool_calls_malformed_json(self, tmp_path):
+        coder = _make_coder(tmp_path)
+
+        bad_tool_call = type("ToolCall", (), {
+            "id": "call_bad_json",
+            "type": "function",
+            "function": type("Function", (), {
+                "name": "read_file",
+                "arguments": "{bad json",
+            })(),
+        })()
+        resp = _make_tool_call_response([bad_tool_call])
+
+        result = coder.process_tool_calls(resp)
+
+        assert result is True
+        tool_result_msg = coder.cur_messages[-1]
+        content_block = tool_result_msg["content"][0]
+        assert "Invalid JSON arguments" in content_block["content"]
+
+
 class TestGetToolListWithoutMcp:
-    """10. get_tool_list returns get_file_editing_tools() only when no MCP."""
+    """12. get_tool_list returns get_file_editing_tools() only when no MCP."""
 
     def test_get_tool_list_without_mcp(self, tmp_path):
         from aider.tools import get_all_tools
@@ -233,7 +323,7 @@ class TestGetToolListWithoutMcp:
 
 
 class TestGetToolListWithMcp:
-    """11. get_tool_list returns get_file_editing_tools() + MCP tools."""
+    """13. get_tool_list returns get_file_editing_tools() + MCP tools."""
 
     def test_get_tool_list_with_mcp(self, tmp_path):
         from aider.tools import get_all_tools
@@ -258,8 +348,38 @@ class TestGetToolListWithMcp:
             assert t["name"] in tool_names
 
 
+class TestToolRuntimeDelegation:
+    """14. ToolProcessor delegates execution state to ToolRuntime."""
+
+    def test_num_tool_calls_property_uses_runtime(self, tmp_path):
+        coder = _make_coder(tmp_path)
+
+        coder.tool_processor.num_tool_calls = 7
+
+        assert coder.tool_processor.runtime.num_tool_calls == 7
+        assert coder.num_tool_calls == 7
+
+    def test_ssh_executor_is_cached_per_host(self, tmp_path):
+        from aider.ssh_executor import SSHConfig
+
+        coder = _make_coder(tmp_path)
+        runtime = coder.tool_processor.runtime
+        runtime.ssh_enabled = True
+        runtime.ssh_config = SSHConfig(host="example.com", user="alice")
+
+        first = runtime._get_ssh_executor("example.com", None)
+        second = runtime._get_ssh_executor("example.com", None)
+
+        assert first is second
+
+    def test_create_coder_uses_runtime_as_primary_tool_owner(self, tmp_path):
+        coder = _make_coder(tmp_path)
+
+        assert coder.tool_runtime is coder.tool_processor.runtime
+
+
 class TestApplyToolCallsCreatesBackup:
-    """12. Tool execution uses backup_manager."""
+    """15. Tool execution uses backup_manager."""
 
     def test_apply_tool_calls_creates_backup(self, tmp_path):
         from aider.backup import BackupManager
@@ -281,7 +401,7 @@ class TestApplyToolCallsCreatesBackup:
 
 
 class TestApplyToolCallsEditedFiles:
-    """13. After successful str_replace, edited files are tracked."""
+    """16. After successful str_replace, edited files are tracked."""
 
     def test_apply_tool_calls_edited_files(self, tmp_path):
         f = tmp_path / "tracked.py"
@@ -304,7 +424,7 @@ class TestApplyToolCallsEditedFiles:
 
 
 class TestApplyToolCallsDryRun:
-    """14. With dry_run=True, linting is skipped."""
+    """17. With dry_run=True, linting is skipped."""
 
     def test_apply_tool_calls_dry_run(self, tmp_path):
         f = tmp_path / "nolint.py"

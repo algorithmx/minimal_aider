@@ -15,7 +15,9 @@ Usage:
             self.backup_manager = backup_manager
 """
 
-from typing import Any, Dict, List, Optional, Protocol, Set, runtime_checkable
+from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, runtime_checkable
+
+from aider.linter import LintError
 
 
 # =============================================================================
@@ -93,20 +95,20 @@ class IFileManager(Protocol):
 class IBackupManager(Protocol):
     """Interface for backup management."""
     
-    def backup_file(self, path: str) -> None:
-        """Backup a single file."""
+    def backup_file(self, path: str) -> bool:
+        """Backup a single file. Returns True if backup was created."""
         ...
-    
+
     def backup_files(self, paths: Set[str]) -> None:
         """Backup multiple files."""
         ...
-    
-    def restore_file(self, path: str) -> bool:
-        """Restore a file from backup."""
+
+    def undo_last(self, filepath: Optional[str] = None) -> None:
+        """Undo the last edit operation."""
         ...
-    
-    def restore_all(self) -> List[str]:
-        """Restore all backed up files."""
+
+    def can_undo(self, filepath: Optional[str] = None) -> bool:
+        """Check if undo is available."""
         ...
 
 
@@ -114,11 +116,11 @@ class IBackupManager(Protocol):
 class ILinter(Protocol):
     """Interface for linting."""
     
-    def lint(self, fname: str) -> List[Dict[str, Any]]:
-        """Lint a file and return errors."""
+    def lint(self, fname: str) -> Tuple[bool, List[LintError]]:
+        """Lint a file and return (is_valid, list_of_errors)."""
         ...
-    
-    def format_lint_errors(self, errors: List[Dict[str, Any]]) -> str:
+
+    def format_lint_errors(self, errors: List[LintError]) -> str:
         """Format lint errors for display."""
         ...
 
@@ -186,15 +188,6 @@ class IToolProcessor(Protocol):
 # =============================================================================
 # Loop and Stream Interfaces
 # =============================================================================
-
-@runtime_checkable
-class IAgenticLoop(Protocol):
-    """Interface for the agentic loop."""
-    
-    def run(self, coder: Any, inp: str):
-        """Run the agentic loop with user input."""
-        ...
-
 
 @runtime_checkable
 class IStreamHandler(Protocol):

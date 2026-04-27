@@ -214,7 +214,7 @@ def get_parser():
     )
     parser.add_argument(
         "--ssh-no-control-master",
-        action="store_true",
+        action="store_false",
         dest="ssh_control_master",
         help="Disable SSH ControlMaster (use new connection for each command)",
     )

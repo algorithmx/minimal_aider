@@ -6,6 +6,7 @@ Shares session history logging with local bash execution.
 """
 
 import subprocess
+import os
 from dataclasses import dataclass
 from typing import Optional, List
 
@@ -67,7 +68,7 @@ class SSHExecutor(CommandExecutor):
         cmd.extend(["-p", str(self.config.port)])
         
         if self.config.key_file:
-            cmd.extend(["-i", self.config.key_file])
+            cmd.extend(["-i", os.path.expanduser(self.config.key_file)])
         
         target = f"{self.config.user}@{self.config.host}" if self.config.user else self.config.host
         cmd.append(target)

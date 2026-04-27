@@ -1,363 +1,210 @@
-# Code Audit Report: `./aider` Codebase
+# Code Audit Report
 
-**Scope:** 41 Python files, ~8,229 lines of code
-**Date:** 2026-04-26
+**Scope:** All Python files in `./aider` and `./tests`
+**Date:** 2026-04-27
+**Commit:** Current `main` branch
 
 ---
 
 ## Executive Summary
 
-This codebase has **157 issues** across all severity levels. The most alarming are **5 CRITICAL bugs** that are either exploitable, cause silent data loss, or produce runtime crashes. Below the critical tier, there is pervasive rot: dead code, phantom interfaces, copy-paste duplication, global mutable singletons, and a decomposition that was performed cosmetically rather than architecturally.
+This report catalogs issues found through systematic inspection of the codebase. Issues are organized by severity and category.
+
+**24 issues were resolved across four remediation rounds** (see appendix). The remaining findings are below.
+
+**Totals:** 0 HIGH, 2 MEDIUM, 28 LOW
 
 ---
 
-## CRITICAL (Crashes, Exploits, Silent Failures)
+## MEDIUM Severity
 
-### C1. Infinite Recursion — `bash_executor.py:74-76`
+### Security
 
-```python
-def search_history(self, pattern: str) -> str:
-    """Search local bash history."""
-    return self.search_history(pattern)  # calls ITSELF, not super()
-```
+#### ~~M1. `confirm_ask()` auto-accepts all prompts~~ (Fixed — Round 4)
 
-`BashExecutor.search_history()` calls itself instead of delegating to `CommandExecutor.search_history()`. Every invocation of the `bash_search` tool crashes with `RecursionError`. This is dead-on-arrival code that was never tested.
+~~Returns `True` unconditionally.~~ Now checks `self.yes_always` and prompts for real `(y/n)` input when not set.
 
----
+### Logic
 
-### C2. Dead Code After `return` — `coder.py:299`
+#### ~~M2. Case-insensitive regex on shell commands~~ (Fixed — Round 4)
 
-```python
-@property
-def mcp_tools(self):
-    return self.tool_processor.mcp_tools
+~~`re.IGNORECASE` applied uniformly to all `DANGEROUS_PATTERNS`.~~ Now uses per-pattern flags: 10 command patterns are case-sensitive (`flags=0`), 2 symbolic patterns retain `re.IGNORECASE`.
 
-    self.tool_processor.dry_run = value   # <-- UNREACHABLE
-```
+### Error Handling
 
-Line 299 is a dangling orphan — the `dry_run` setter body was pasted *inside* the `mcp_tools` getter, after the `return`. The `dry_run` property on `Coder` has **no setter** at all, meaning the dry-run state is never propagated from `Coder` to `ToolProcessor`. Dry-run mode is silently broken for all tool calls.
+#### ~~M3. `except AttributeError: return None`~~ (Fixed — Round 4)
 
----
+Entire `simple_send_with_retries()` method deleted — it had zero production callers and was dead code.
 
-### C3. Path Traversal — `tool_processor.py:470`
+### Dead Code
 
-```python
-abs_path = (Path(self.root) / path).resolve()
-```
+#### ~~M4. Persistent backup methods never called~~ (Fixed — Round 4)
 
-All edit tools (`str_replace`, `delete_file`, `rename_file`) resolve paths from LLM-supplied arguments but **never validate** that the result falls within the project root. A malicious or hallucinated LLM response containing `../../../etc/passwd` would read, modify, or delete arbitrary files. The same pattern exists in `_read_handler` at line 430.
+`save_persistent_backup`, `list_persistent_backups`, `restore_persistent_backup` and their test class `TestPersistentBackup` deleted (~174 lines removed).
 
----
+### Type Safety / Contracts
 
-### C4. `confirm_ask()` Always Returns `True` — `io.py:329-330`
+#### ~~M5. `FileNotFoundError` shadows Python builtin~~ (Fixed — Round 4)
 
-```python
-def confirm_ask(self, msg, subject=None, **kwargs):
-    return True
-```
+Renamed to `FileNotFoundAiderError` across 4 files (exceptions, workspace_service, tests). Catch sites already resolve to the built-in.
 
-Every dangerous operation (bash execution, file deletion, SSH commands) routes through `confirm_ask()` for user approval. This stub **unconditionally auto-approves** everything. There is no real user confirmation anywhere in the system.
+#### M6. `Dict[str, Any]` return types on tool schemas, command results, and interface methods
+
+No TypedDict or dataclass usage for these contracts. Makes static analysis and testing harder.
+
+#### M7. Missing type hints on most FileManager, BackupManager, EditApplier, and EditBlock methods
+
+Newer modules (ToolRuntime, AgentRuntime, WorkspaceService) have better coverage, but the older modules lack type annotations on method signatures and return types.
 
 ---
 
-### C5. `EditApplier._lint_edited_files()` Discards Return Value — `edit_applier.py:27`
+## LOW Severity
 
-```python
-def _lint_edited_files(self, edited_files):
-    for fname in edited_files:
-        self.linter.lint(fname)       # return value THROWN AWAY
-```
+### Architecture / Design
 
-The `Linter.lint()` returns a `(bool, List[LintError])` tuple, but `EditApplier` ignores it entirely. Lint errors are computed and silently discarded. The user never sees them. This makes the entire `EditApplier` class effectively dead code.
+#### L1. `Model` God Class — `aider/llm/models.py:192`
 
----
+Inherits from `ModelSettings` dataclass and adds API calls, retry logic, token counting, image processing, provider detection, and model configuration (~530 lines, 20+ methods).
 
-## HIGH (Security, Architecture, Logic Errors)
+#### L2. Coder Middle Man anti-pattern — `aider/coder.py:386-472`
 
-### H1. `shell=True` with Incomplete Metacharacter Detection — `bash_executor.py:27`
+14+ property delegations and 11 method pass-throughs to FileManager, MessageBuilder, and StreamHandler. Exists for backward compatibility during ongoing refactoring.
 
-```python
-shell_metacharacters = set('|><;&$`')
-```
+#### L3. Manual dependency wiring — `aider/di.py:15-65`
 
-Missing: `()`, `{}`, `~`, `!`, newlines, `\t`, `=`, `%`. LLM-generated commands containing these bypass the `shell=True` gate, but more importantly, *all* commands go through this path with LLM-supplied strings. The metacharacter detection is security theater.
+`create_coder()` manually instantiates every dependency in order. No DI container or automated wiring. The `**kwargs` passthrough can silently pass invalid args.
 
----
-
-### H2. Environment Variable Leakage to MCP Servers — `mcp.py:45`
-
-```python
-env={**os.environ, **self.config["env"]} if self.config.get("env") else None,
-```
-
-The **entire `os.environ`** — including API keys, tokens, secrets — is passed to every MCP server subprocess. The MCP server receives your `ANTHROPIC_API_KEY`, `HOME`, `PATH`, and everything else.
-
----
-
-### H3. Inverted CLI Flag Logic — `args.py:216-220`
-
-```python
-parser.add_argument(
-    "--ssh-no-control-master",
-    action="store_true",          # sets to True
-    dest="ssh_control_master",    # but destination means "enable"
-    ...
-)
-```
-
-Passing `--ssh-no-control-master` sets `ssh_control_master = True`, the exact opposite of the user's intent.
-
----
-
-### H4. `write_text()` Has Zero Error Handling — `io.py:358-361`
-
-```python
-def write_text(self, path, content):
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding=self.encoding) as f:
-        f.write(content)
-```
-
-`read_text()` wraps all OS errors in `FileOperationError`. `write_text()` has no error handling at all. Permission errors, disk-full, encoding failures — all propagate as raw exceptions.
-
----
-
-### H5. `abs_root_path` Allows Escaping Project Root — `file_manager.py:43-49`
-
-```python
-def abs_root_path(self, path):
-    p = Path(path)
-    if p.is_absolute():
-        return str(p.resolve())          # accepts ANY absolute path
-    res = Path(self.root) / path
-    return str(res.resolve())            # accepts ../../../etc/passwd
-```
-
-No containment check. This is the root enabler for C3.
-
----
-
-### H6. Interface/Implementation Contract Violation — `ILinter` vs `Linter`
-
-| Interface | Implementation |
-|---|---|
-| `ILinter.lint() -> List[Dict[str, Any]]` | `Linter.lint() -> Tuple[bool, List[LintError]]` |
-
-Return types are completely different. `isinstance(linter, ILinter)` passes at runtime but the contract is a lie. The same pattern afflicts `IBackupManager` — it declares `restore_file()` / `restore_all()` but `BackupManager` implements `undo_last()` instead.
-
----
-
-### H7. `print()` Bypasses the I/O Abstraction — `stream_handler.py:192`
-
-```python
-print(message.content)   # raw print, not self.io.tool_output()
-```
-
-The codebase has an entire `InputOutput` abstraction layer for output, yet `stream_handler.py` uses bare `print()` in two places. This bypasses color handling, logging, and test capture.
-
----
-
-### H8. SSH Executor Created Per-Call, Defeating ControlMaster — `tool_processor.py:599`
-
-```python
-executor = SSHExecutor(self.io, config, ...)  # NEW instance every call
-```
-
-`ControlMaster` caching requires persistent `SSHExecutor` instances. A new one is created on every `_ssh_handler` invocation, making connection pooling completely useless.
-
----
-
-## MEDIUM (Bad Practices, Maintainability, Code Smell)
-
-### M1. God Method: `AgenticLoop.run()` — 166 lines, 5+ nesting levels
-
-This single method handles: token checking, verbose logging, API retries with exponential backoff, context window exhaustion, keyboard interrupts, output limits with assistant prefill, tool call processing, tool call limits, heuristic phrase matching (see below), and conversation continuation. It should be decomposed into 5-6 methods.
-
----
-
-### M2. Heuristic Phrase Matching for LLM Intent — `agentic_loop.py:168-186`
-
-```python
-wants_to_continue = any(phrase in content_lower for phrase in [
-    "let me read", "let me check", "i'll read", ...
-    "i should", "i will", "i'll ", "i need to",
-    ...
-])
-```
-
-A 20-entry list of hardcoded English phrases tries to detect whether the LLM "wants to continue." Fragile, untestable, language-dependent, and matches false positives on any text containing "i will" or "i need to."
-
----
-
-### M3. No-Op Functions Exported as Public API — `llm/reasoning.py`
-
-```python
-def remove_reasoning_content(content, reasoning_tag=None):
-    ...
-    return content          # does nothing
-
-def format_reasoning_content(content, reasoning_tag=None):
-    return content          # does nothing
-
-def replace_reasoning_tags(content, reasoning_tag=None):
-    return content          # does nothing
-```
-
-All three functions are identity functions. The module is pure dead weight that misleadingly suggests capability.
-
----
-
-### M4. Duplicated `HAS_MCP` Global — `coder.py` AND `tool_processor.py`
-
-Both files independently compute:
-
-```python
-try:
-    from mcp import ClientSession, StdioServerParameters
-    HAS_MCP = True
-except ImportError:
-    HAS_MCP = False
-```
-
-This should exist in exactly one place.
-
----
-
-### M5. Duplicate `register_models()` — `llm/models.py` AND `llm/utils.py`
-
-The same function is defined identically in two files. Which one is authoritative? Neither — they diverge silently.
-
----
-
-### M6. Module-Level Side Effects — `editblock.py:14-16`
+#### L4. Module-level side effects — `aider/editblock.py:13-16`
 
 ```python
 _prompts = Prompts.get()
 DEFAULT_FENCE = _prompts.editblock.default_fence
 ```
 
-Importing `editblock` triggers `Prompts.get()` initialization and creates a stale snapshot of `DEFAULT_FENCE` at import time. If prompts are reconfigured later, `DEFAULT_FENCE` holds a dangling reference.
+`Prompts.get()` is called at import time, triggering file I/O regardless of whether the editblock module is actually used.
+
+#### L5. Global mutable `_DEBUG_API_CACHE` — `aider/utils.py:10-23`
+
+Caches debug flag at module level. The cache persists across tests and cannot be reset without reaching into module internals.
+
+#### L6. Heuristic phrase matching — `aider/agentic_loop.py:166-184`
+
+A hardcoded list of ~30 English phrases determines whether the LLM "wants to continue." Substring checks like `"i'll "` are fragile — the LLM could say "I'll wait for your response" and trigger incorrect behavior.
+
+#### ~~L7. Retired `AgenticLoop` class~~ (Resolved)
+
+~~`aider/agentic_loop.py` — file deleted, AgentRuntime is now the single authoritative core.~~
+
+### Duplication
+
+#### L8. Duplicated temperature handling — `aider/llm/models.py:531-537,615-621`
+
+Seven identical lines of temperature logic copy-pasted into `_send_completion_anthropic()` and `send_completion_openai()`.
+
+#### L9. Duplicated exception handler — `aider/llm/exceptions.py`, `aider/llm/openai_exceptions.py`
+
+`AnthropicExceptions` and `OpenAIExceptions` share identical class structure: `_cache = None` singleton, `__init__`, `exceptions` property, `exceptions_tuple()`, and `get_ex_info()` with context-window special-case logic. Only differ in the SDK module and exception name values.
+
+#### L10. Duplicated `chars // 4` token heuristic — `aider/llm/models.py:396-409`, `aider/llm/openai_client.py:56-69`
+
+Same `len(content) // 4` heuristic with identical iteration logic in `Model.token_count()` and `OllamaClient.count_tokens()`.
+
+#### L11. Copy-pasted MCP parse functions — `aider/mcp.py:84-147`
+
+`_parse_mcp_servers_from_json_string()` and `_parse_mcp_servers_from_file()` share ~90% identical logic. Only differ in data source and error message keys.
+
+### Inconsistencies
+
+#### L12. `logging` vs `io` layer — `aider/mcp.py`
+
+`mcp.py` uses Python's `logging` module while the rest of the codebase uses `self.io.tool_warning()` / `self.io.tool_error()`.
+
+#### L13. Three Prompts access patterns
+
+- Module-level: `editblock.py:14`
+- Constructor-level: `message_builder.py:50`
+- Method-level ad-hoc: `slash_command_handler.py` (10 `Prompts.get()` calls)
+
+#### ~~L14. Bare `print()` for errors~~ (Fixed — Round 4)
+
+~~`simple_send_with_retries()` used bare `print()`.~~ Method deleted as dead code (M3).
+
+### Miscellaneous Low
+
+#### L15. `"claude-3-5-sonnet-20241022"` hardcoded — `aider/file_manager.py:123`
+
+Hardcoded model name for PDF support check.
+
+#### L16. `DEFAULT_MODEL_NAME` hardcoded — `aider/llm/models.py:42`
+
+#### L17. `max_chat_history_tokens` float bug — `aider/llm/models.py:270`
+
+Computed with `/` instead of `//`, producing a float in integer context.
+
+#### L18. JSON comment-stripping regex bug — `aider/linter.py:117-125`
+
+Regex `(?<!:)//.*$` corrupts `//` inside JSON string values (e.g., `"http://example.com"` becomes `"http:`).
+
+#### L19. `raise kbi` masking traceback — `aider/stream_handler.py:87,93`
+
+`raise kbi` instead of bare `raise` can interfere with traceback preservation.
+
+#### L20. `EOFError` used for control flow — `aider/slash_command_handler.py:54`
+
+#### L21. Wasteful `set(self.abs_fnames)` copy — `aider/file_manager.py:162-164`
+
+`get_all_abs_files()` creates a copy of a set that is already a set.
 
 ---
 
-### M7. Swallowed YAML Parse Errors — `llm/models.py:77-85`
+## Remediation Round 1 — Completed (2026-04-27)
 
-```python
-MODEL_SETTINGS = []
-try:
-    ...
-    model_settings_list = yaml.safe_load(...)
-except Exception:
-    pass              # ALL errors silently ignored
-```
+| # | Issue | File(s) | Change |
+|---|-------|---------|--------|
+| 1 | Inverted `--ssh-no-control-master` flag | `aider/args.py:217` | `action="store_true"` → `action="store_false"` |
+| 2 | MCP env leakage (full `os.environ` to subprocess) | `aider/mcp.py:40-54` | Minimal `PATH`/`HOME` whitelist replaces full `os.environ` |
+| 3 | Duplicate `register_models()` | `aider/llm/utils.py:34-56` | Deleted dead copy and unused imports |
+| 4 | No-op reasoning functions | `aider/llm/reasoning.py`, `__init__.py`, `llm_client.py` | Implemented `remove_reasoning_content` (regex strip); deleted `format_reasoning_content` and `replace_reasoning_tags` |
+| 5 | Path containment missing in fallback | `aider/file_manager.py:49-53` | Added `relative_to()` containment check, raises `FileAccessError` |
+| 6 | Lint results silently discarded | `aider/edit_applier.py:16-27` | Captures `(bool, errors)` tuple, surfaces via `self.io.tool_warning()` |
+| 7 | `write_text()` missing error handling | `aider/io.py:358-361` | Added try/except wrapping with `raise_from_os_error()` and `FileWriteError` |
+| 8 | Interface protocol contracts wrong | `aider/interfaces.py` | Updated `IBackupManager` and `ILinter` to match implementations |
 
-Corrupt YAML, missing files, wrong types — all silently produce an empty `MODEL_SETTINGS` list. The system will run with no model configuration and give no indication why.
+## Remediation Round 2 — Completed (2026-04-27)
 
----
+| # | Issue | File(s) | Change |
+|---|-------|---------|--------|
+| 9 | Incomplete shell metacharacter detection | `aider/bash_executor.py:27` | Added `(){}~\n!` to `shell_metacharacters` set |
+| 10 | `asyncio.run()` creating fresh event loops per MCP call | `aider/tool_runtime.py:207,275,589` | Single persistent event loop via `asyncio.new_event_loop()` + `run_until_complete()`
 
-### M8. `_DEBUG_API_CACHE` Global Mutable State — `utils.py`
+## Remediation Round 3 — Completed (2026-04-27)
 
-A module-level mutable flag that prevents test isolation. Tests that flip it affect each other.
+| # | Issue | File(s) | Change |
+|---|-------|---------|--------|
+| 11 | `print()` bypassing IO abstraction | `aider/stream_handler.py:214` | Removed bare `print()`; output already handled by `send()` finally block via `io.ai_output()` |
+| 12 | Binary backup falsely reporting "Restored" | `aider/backup.py:122-128` | Report "Not restored (binary/unreadable file)" when content is None |
+| 13 | Bare `except Exception: pass` in model settings | `aider/llm/models.py:77-85` | Changed to `except Exception as e: logging.warning(...)` |
+| 14 | `get_read_only_files_content()` missing try/except | `aider/file_manager.py:125-133` | Wrapped `read_text()` in try/except `FileOperationError` |
+| 15 | `dump.py` no-op stub | `aider/dump.py`, `coder.py`, `main.py` | Deleted file, removed imports |
+| 16 | `get_addable_relative_files()` dead API | `aider/file_manager.py`, `coder.py`, test | Removed method and delegation |
+| 17 | Dead `HAS_MCP` block in coder.py | `aider/coder.py:19-25` | Removed unused try/except import block |
 
----
+## Remediation Round 4 — Completed (2026-04-27)
 
-### M9. `EditApplier` Is a Phantom Collaborator
-
-The class has one method (`_lint_edited_files`) that discards its result. `ToolProcessor` reaches through it to access `backup_manager` directly (`self.edit_applier.backup_manager.backup_file(...)`) — a Law of Demeter violation. The class exists as refactoring theater.
-
----
-
-### M10. Exception Handler Duplication — `llm/exceptions.py` & `llm/openai_exceptions.py`
-
-`AnthropicExceptions` and `OpenAIExceptions` share identical `_cache = None` singleton patterns, identical `__init__` methods, and identical property structures. They should share a base class.
-
----
-
-### M11. `llm_client.py` — 57-Line Re-Export Shim
-
-```python
-from aider.llm import *  # re-exports all 39 symbols
-```
-
-A backward-compatibility shim that re-exports everything from `aider.llm`. Creates permanent maintenance debt: every change to `aider.llm` must be validated against this shim.
-
----
-
-### M12. `asyncio.run()` From Sync Code — `tool_processor.py:319, 651`
-
-Calling `asyncio.run()` from synchronous code risks `RuntimeError` if an event loop is already running (e.g., in Jupyter, or when MCP code has started one).
+| # | Issue | File(s) | Change |
+|---|-------|---------|--------|
+| M1 | `confirm_ask()` auto-accepts all prompts | `aider/io.py` | Now checks `yes_always`; prompts for `(y/n)` input when not set |
+| M2 | Case-insensitive regex on DANGEROUS_PATTERNS | `aider/command_executor.py` | Per-pattern flags: 10 case-sensitive, 2 retain `re.IGNORECASE` |
+| M3 | `simple_send_with_retries()` dead code | `aider/llm/models.py` | Deleted ~35 lines (zero callers); also resolved L14 (bare `print()`) |
+| M4 | Persistent backup dead code | `aider/backup.py`, `test_comprehensive_backup.py` | Deleted 3 methods + `TestPersistentBackup` class (~174 lines) |
+| M5 | `FileNotFoundError` shadows builtin | `aider/exceptions.py`, `workspace_service.py`, 2 test files | Renamed to `FileNotFoundAiderError` (~10 changes)
 
 ---
 
-### M13. Linter JSON Comment Regex Is Broken — `linter.py:117-125`
+## Severity Distribution
 
-```python
-re.sub(r'(?<!:)//.*$', '', line)
-```
-
-The regex `(?<!:)//.*$` only avoids `://` patterns, not `//` inside quoted strings. It corrupts URLs like `https://example.com` and string values containing `//`.
-
----
-
-## LOW (Style, Hygiene, Consistency)
-
-| # | File | Issue |
-|---|---|---|
-| L1 | `backup.py:176-267` | 3 persistent backup methods (~90 lines) never called from production code |
-| L2 | `coder.py:304-414` | 14+ one-line forwarding properties — Middle Man anti-pattern |
-| L3 | `prompts.py:510,556` | `ns.files_available` assigned twice, first value silently overwritten |
-| L4 | `io.py:128-134` | `tool_error` and `tool_warning` use `print()` to stderr instead of `self.output` |
-| L5 | `io.py:358` | `write_text` writes directly to filesystem, ignoring `self.output` |
-| L6 | `stream_handler.py` | Uses `print()` instead of `self.io.tool_output()` |
-| L7 | `tool_processor.py:389` | `object.__setattr__(work, 'category', 'fake')` — hacks around frozen dataclass |
-| L8 | `coder.py` + `tool_processor.py` | Unused `mcp_version` import in both files |
-| L9 | `tool_processor.py` | `Dict[str, Any]` for all tool schemas instead of typed dataclasses |
-| L10 | `llm/models.py:671` | `except AttributeError: return None` hides real bugs from malformed API responses |
-| L11 | Throughout | Pervasive lack of type hints on public methods |
-| L12 | `bash_executor.py` | Tool definition functions (`get_bash_tool`, etc.) live beside executor class — mixed concerns |
-| L13 | `llm/models.py:166-698` | God Class: `Model` inherits from dataclass, adds 20+ methods spanning API calls, retry, tokens, images, provider detection |
-| L14 | `backup.py` | `BackupManager` implements `undo_last()` but `IBackupManager` declares `restore_file()` / `restore_all()` — method name mismatch |
-
----
-
-## Cross-Cutting Structural Problems
-
-### 1. The Decomposition Is Cosmetic
-
-The `Coder` God Class was split into `FileManager`, `EditApplier`, `MessageBuilder`, and `ToolProcessor`, but:
-
-- `Coder` still has 14+ forwarding properties (Middle Man)
-- `EditApplier` is effectively dead (see M9)
-- `ToolProcessor` reaches through `EditApplier` to get `backup_manager`
-- `AgenticLoop` directly mutates `coder.cur_messages`, `coder.partial_response_content`, etc.
-
-The collaborators don't encapsulate state — they're just namespaced bags of methods with `Coder` still holding all the strings.
-
-### 2. No Input Validation Anywhere
-
-The codebase has a consistent pattern: receive a value, use it, never validate it. No path containment, no type checking at boundaries, no command sanitization, no schema validation on tool call arguments.
-
-### 3. Phantom Interface Layer
-
-`interfaces.py` defines 10 `@runtime_checkable` protocols that:
-
-- Don't match their implementations (return types differ, method names differ)
-- Are never used for type annotations anywhere
-- Exist purely as documentation that lies
-
-### 4. Global Singletons Everywhere
-
-`Prompts.get()`, `MODEL_SETTINGS`, `HAS_MCP`, `model_info_manager`, `_DEBUG_API_CACHE`, `_cache` on exception classes — all module-level mutable state that makes testing and reasoning about the code unreliable.
-
----
-
-## Priority Remediation Order
-
-1. **Fix C1** (infinite recursion) — 1 line fix, blocks all bash history search
-2. **Fix C2** (dead code after return) — restore `dry_run` setter
-3. **Fix C3/C5/H5** (path traversal) — add root containment to `abs_root_path`
-4. **Fix C4** (confirm_ask stub) — implement real confirmation or remove the dangerous tools
-5. **Fix H3** (inverted flag) — use `action="store_false"` or `action="store_const"`
-6. **Fix H2** (env leakage) — whitelist specific env vars for MCP
-7. **Fix C5** (discarded lint) — surface lint results to the user
-8. Then address MEDIUM issues in dependency order
+| Severity | Count | Description |
+|----------|-------|-------------|
+| HIGH | 0 | All HIGH issues resolved (rounds 1+2) |
+| MEDIUM | 2 | M6/M7 (Dict[str, Any] return types, missing type hints — deferred) |
+| LOW | 28 | God class, duplication, inconsistencies, misc (L7 and L14 already resolved) |

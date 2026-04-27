@@ -69,18 +69,18 @@ class CommandSession:
 
 # Dangerous command patterns that require extra confirmation
 DANGEROUS_PATTERNS = [
-    (r'rm\s+-[a-zA-Z]*r', "recursive deletion"),
-    (r'dd\s+if=', "disk write operation"),
-    (r'mkfs', "filesystem creation"),
-    (r'>\s*/dev/[sh]d[a-z]', "raw device write"),
-    (r':\(\)\s*\{[^}]*\}\s*;', "fork bomb"),
-    (r'curl\s+.*\|\s*sh', "pipe from network to shell"),
-    (r'curl\s+.*\|\s*bash', "pipe from network to bash"),
-    (r'wget\s+.*\|\s*sh', "pipe from network to shell"),
-    (r'wget\s+.*\|\s*bash', "pipe from network to bash"),
-    (r'\brm\s+-rf\s+/', "root deletion"),
-    (r'\brm\s+-rf\s+~', "home directory deletion"),
-    (r'\brm\s+-rf\s+\*', "wildcard deletion in current dir"),
+    (r'rm\s+-[a-zA-Z]*r', "recursive deletion", 0),
+    (r'dd\s+if=', "disk write operation", 0),
+    (r'mkfs', "filesystem creation", 0),
+    (r'>\s*/dev/[sh]d[a-z]', "raw device write", re.IGNORECASE),
+    (r':\(\)\s*\{[^}]*\}\s*;', "fork bomb", re.IGNORECASE),
+    (r'curl\s+.*\|\s*sh', "pipe from network to shell", 0),
+    (r'curl\s+.*\|\s*bash', "pipe from network to bash", 0),
+    (r'wget\s+.*\|\s*sh', "pipe from network to shell", 0),
+    (r'wget\s+.*\|\s*bash', "pipe from network to bash", 0),
+    (r'\brm\s+-rf\s+/', "root deletion", 0),
+    (r'\brm\s+-rf\s+~', "home directory deletion", 0),
+    (r'\brm\s+-rf\s+\*', "wildcard deletion in current dir", 0),
 ]
 
 
@@ -181,15 +181,15 @@ class CommandExecutor(ABC):
     
     def _is_dangerous(self, command: str) -> bool:
         """Check if command matches dangerous patterns."""
-        for pattern, _ in DANGEROUS_PATTERNS:
-            if re.search(pattern, command, re.IGNORECASE):
+        for pattern, _, flags in DANGEROUS_PATTERNS:
+            if re.search(pattern, command, flags):
                 return True
         return False
-    
+
     def _get_danger_reason(self, command: str) -> Optional[str]:
         """Get the reason why a command is considered dangerous."""
-        for pattern, reason in DANGEROUS_PATTERNS:
-            if re.search(pattern, command, re.IGNORECASE):
+        for pattern, reason, flags in DANGEROUS_PATTERNS:
+            if re.search(pattern, command, flags):
                 return reason
         return None
     

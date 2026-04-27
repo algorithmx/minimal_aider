@@ -24,7 +24,7 @@ class BashExecutor(CommandExecutor):
     def _execute_raw(self, command: str, timeout: int) -> dict:
         """Execute command locally via subprocess."""
         # Determine if we need shell=True
-        shell_metacharacters = set('|><;&$`')
+        shell_metacharacters = set('|><;&$`(){}~\n!')
         needs_shell = any(ch in command for ch in shell_metacharacters)
         
         try:
