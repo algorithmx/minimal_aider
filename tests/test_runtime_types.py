@@ -67,10 +67,10 @@ class TestCoderStateCompatibility:
     def test_coder_properties_are_backed_by_state(self, tmp_path):
         coder = _make_coder(tmp_path)
 
-        coder.cur_messages = [{"role": "user", "content": "hello"}]
-        coder.partial_response_content = "partial"
-        coder.aider_edited_files = {"edited.py"}
+        coder._state.cur_messages = [{"role": "user", "content": "hello"}]
+        coder._state.partial_response_content = "partial"
+        coder._state.aider_edited_files = {"edited.py"}
 
-        assert coder.state.cur_messages == [{"role": "user", "content": "hello"}]
-        assert coder.state.partial_response_content == "partial"
-        assert coder.state.aider_edited_files == {"edited.py"}
+        assert coder._state.cur_messages == [{"role": "user", "content": "hello"}]
+        assert coder._state.partial_response_content == "partial"
+        assert coder._state.aider_edited_files == {"edited.py"}

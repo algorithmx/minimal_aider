@@ -1,0 +1,7 @@
+{
+    "description": "Use bash with grep and pipes to count pattern matches and write result to a file",
+    "category": "bash_exec",
+    "difficulty": 2,
+    "files_to_add": ["data.txt"],
+    "timeout": 120
+}

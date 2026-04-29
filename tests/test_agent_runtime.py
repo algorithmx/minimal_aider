@@ -13,6 +13,7 @@ class TestAgentRuntimeStateTransitions:
             message_builder=MagicMock(),
             tool_runtime=MagicMock(),
             io=MagicMock(),
+            stream_handler=MagicMock(),
         )
 
         runtime.append_response_chunk("Hello ")
@@ -29,6 +30,7 @@ class TestAgentRuntimeStateTransitions:
             message_builder=MagicMock(),
             tool_runtime=MagicMock(),
             io=MagicMock(),
+            stream_handler=MagicMock(),
         )
         runtime.partial_response_content = "answer"
 
@@ -45,6 +47,7 @@ class TestAgentRuntimeStateTransitions:
             message_builder=MagicMock(),
             tool_runtime=tool_runtime,
             io=MagicMock(),
+            stream_handler=MagicMock(),
         )
 
         runtime.process_tool_calls("resp")
@@ -67,6 +70,7 @@ class TestAgentRuntimeStateTransitions:
             message_builder=message_builder,
             tool_runtime=MagicMock(),
             io=MagicMock(),
+            stream_handler=MagicMock(),
             add_cache_headers=True,
         )
 
@@ -90,30 +94,33 @@ class TestAgentRuntimeOrchestration:
         state = AgentSessionState()
         message_builder = MagicMock()
         message_builder.format_messages.return_value = MagicMock(all_messages=lambda: [])
+        stream_handler = MagicMock()
+        stream_handler.send.return_value = iter(())
+        tool_runtime = MagicMock()
+        tool_runtime.num_tool_calls = 0
+        tool_runtime.max_tool_calls = 3
         runtime = AgentRuntime(
             state=state,
             main_model=MagicMock(),
             message_builder=message_builder,
-            tool_runtime=MagicMock(),
+            tool_runtime=tool_runtime,
             io=MagicMock(),
+            stream_handler=stream_handler,
         )
 
-        coder = MagicMock()
-        coder.main_model = runtime.main_model
-        coder.main_model.info = {}
-        coder.check_tokens.return_value = True
-        coder.verbose = False
-        coder.send.return_value = iter(())
-        coder.process_tool_calls.return_value = False
-        coder.num_tool_calls = 0
-        coder.max_tool_calls = 3
+        runtime.check_tokens = MagicMock(return_value=True)
+        tool_runtime.process_tool_calls.return_value = None
 
-        list(runtime.run_turn(coder, "hello"))
+        list(runtime.run_turn("hello"))
 
         assert state.cur_messages[0] == {"role": "user", "content": "hello"}
         assert state.cur_messages[-1] == {"role": "assistant", "content": ""}
-        coder.send.assert_called_once_with([])
-        coder.process_tool_calls.assert_called_once()
+        stream_handler.send.assert_called_once_with(runtime, [])
+        tool_runtime.process_tool_calls.assert_called_once_with(
+            None,
+            [{"role": "user", "content": "hello"}, {"role": "assistant", "content": ""}],
+            set(),
+        )
 
     def test_real_coder_tool_properties_are_backed_by_tool_runtime(self, tmp_path):
         coder = _make_coder(tmp_path)
@@ -122,6 +129,6 @@ class TestAgentRuntimeOrchestration:
         coder.tool_runtime.max_tool_calls = 11
         coder.tool_runtime.mcp_tools = [("server", [{"name": "demo"}])]
 
-        assert coder.num_tool_calls == 5
-        assert coder.max_tool_calls == 11
-        assert coder.mcp_tools == [("server", [{"name": "demo"}])]
+        assert coder.tool_runtime.num_tool_calls == 5
+        assert coder.tool_runtime.max_tool_calls == 11
+        assert coder.tool_runtime.mcp_tools == [("server", [{"name": "demo"}])]

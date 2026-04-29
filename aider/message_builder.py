@@ -35,8 +35,42 @@ class ChatChunks:
             + self.reminder
         )
 
+    CACHE_MARKER = {"type": "ephemeral"}
+
+    @staticmethod
+    def _inject_cache_control(content):
+        """Add cache_control to the last text block of a message's content.
+
+        Converts string content to content-block-array format so the
+        Anthropic API can recognise the cache breakpoint.  The marker is
+        placed on the *last* text block so that everything preceding it
+        (tools, system, earlier messages) is eligible for prefix caching.
+        """
+        if isinstance(content, str):
+            return [{"type": "text", "text": content,
+                     "cache_control": ChatChunks.CACHE_MARKER}]
+        if isinstance(content, list):
+            for block in reversed(content):
+                if isinstance(block, dict) and block.get("type") == "text":
+                    block["cache_control"] = ChatChunks.CACHE_MARKER
+                    break
+        return content
+
     def add_cache_control_headers(self):
-        pass
+        """Mark the last block of each stable section for prompt caching.
+
+        Breakpoints are placed at the end of *every* stable section rather
+        than just at the end of ``done`` so that the cache hit-rate remains
+        high when only one section changes between turns (e.g. a file is
+        added/removed from chat_files).  The Anthropic API automatically
+        finds the longest matching prefix.
+        """
+        for section in (self.system, self.readonly_files, self.done,
+                        self.chat_files):
+            if section:
+                last = section[-1]
+                last["content"] = self._inject_cache_control(
+                    last.get("content"))
 
     def cacheable_messages(self):
         return self.all_messages()

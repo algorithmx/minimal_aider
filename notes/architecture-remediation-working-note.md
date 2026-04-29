@@ -389,7 +389,7 @@ Code and benchmark changes completed:
   - added regression coverage for SSH key path expansion
 
 - updated `e2e/run.py`
-  - added per-task model override support while preserving `glm-4.5-air` as the suite default
+  - added per-task model override support while preserving `glm-5` as the suite default
 
 - updated `e2e/tasks/12_ollama_create_file/task.json`
   - replaced the old Anthropic-style Ollama env override with the real `OLLAMA_BASE_URL` / `OLLAMA_API_KEY` contract

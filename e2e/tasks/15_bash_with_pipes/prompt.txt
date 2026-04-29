@@ -1,0 +1,1 @@
+Use the bash tool to count how many lines in data.txt contain the word "error" (case-insensitive). Write just the count number (and nothing else) to a file called error_count.txt.

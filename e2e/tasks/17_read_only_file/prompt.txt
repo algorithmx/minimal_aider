@@ -1,0 +1,9 @@
+Read reference.py to understand the data format and function signatures. Then create main.py that imports and uses all the utility functions from reference.py to process a sample dataset. main.py should:
+1. Import all four functions from reference
+2. Call validate_email on two test addresses
+3. Call format_currency on a test amount
+4. Call slugify on a test string
+5. Call parse_date on a test date string
+6. Print all results
+
+Do NOT modify reference.py.

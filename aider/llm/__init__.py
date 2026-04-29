@@ -28,12 +28,25 @@ from aider.llm.adapters import (
 # Client
 from aider.llm.client import AnthropicClient, request_timeout
 
+# Completion clients
+from aider.llm.completion_client import (
+    AnthropicCompletionClient,
+    CompletionClientFactory,
+    OpenAICompletionClient,
+)
+
+# Config loader
+from aider.llm.config_loader import ModelConfigLoader
+
 # Exceptions
 from aider.llm.exceptions import (
     EXCEPTIONS,
     AnthropicExceptions,
     ExInfo,
 )
+
+# Image processor
+from aider.llm.image_processor import ImageProcessor
 
 # Models
 from aider.llm.models import (
@@ -48,11 +61,21 @@ from aider.llm.models import (
     register_models,
 )
 
+# Provider detector
+from aider.llm.provider_detector import (
+    PROVIDER_ANTHROPIC,
+    PROVIDER_OPENAI,
+    ProviderDetector,
+)
+
 # Reasoning
 from aider.llm.reasoning import (
     REASONING_TAG,
     remove_reasoning_content,
 )
+
+# Token counter
+from aider.llm.token_counter import TokenCounter
 
 # Utils
 from aider.llm.utils import sanity_check_messages
@@ -83,10 +106,18 @@ __all__ = [
     # Client
     "AnthropicClient",
     "request_timeout",
+    # Completion clients
+    "AnthropicCompletionClient",
+    "CompletionClientFactory",
+    "OpenAICompletionClient",
+    # Config loader
+    "ModelConfigLoader",
     # Exceptions
     "EXCEPTIONS",
     "AnthropicExceptions",
     "ExInfo",
+    # Image processor
+    "ImageProcessor",
     # Models
     "DEFAULT_MODEL_NAME",
     "MODEL_ALIASES",
@@ -97,9 +128,15 @@ __all__ = [
     "ModelSettings",
     "model_info_manager",
     "register_models",
+    # Provider detector
+    "PROVIDER_ANTHROPIC",
+    "PROVIDER_OPENAI",
+    "ProviderDetector",
     # Reasoning
     "REASONING_TAG",
     "remove_reasoning_content",
+    # Token counter
+    "TokenCounter",
     # Utils
     "sanity_check_messages",
     # OpenAI/Ollama transport

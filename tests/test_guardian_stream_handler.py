@@ -36,11 +36,11 @@ class TestShowSendOutputStreamContent:
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="Hello "))]),
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="world"))]),
         ]
-        result = list(coder.show_send_output_stream(iter(chunks)))
+        result = list(coder.stream_handler.show_send_output_stream(coder.runtime, iter(chunks)))
 
         assert len(result) == 2
-        assert coder.partial_response_content == "Hello world"
-        assert coder.multi_response_content == "Hello world"
+        assert coder._state.partial_response_content == "Hello world"
+        assert coder._state.multi_response_content == "Hello world"
 
 
 class TestShowSendOutputStreamReasoning:
@@ -52,12 +52,12 @@ class TestShowSendOutputStreamReasoning:
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(reasoning_content="internal reasoning text"))]),
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="answer"))]),
         ]
-        result = list(coder.show_send_output_stream(iter(chunks)))
+        result = list(coder.stream_handler.show_send_output_stream(coder.runtime, iter(chunks)))
 
         assert len(result) == 2
-        assert coder.partial_response_content == "answer"
+        assert coder._state.partial_response_content == "answer"
         # Reasoning content should not leak into response
-        assert "internal reasoning text" not in coder.partial_response_content
+        assert "internal reasoning text" not in coder._state.partial_response_content
 
 
 class TestShowSendOutputStreamToolCalls:
@@ -75,11 +75,11 @@ class TestShowSendOutputStreamToolCalls:
             ]
         )
         chunks = [tc_chunk]
-        result = list(coder.show_send_output_stream(iter(chunks)))
+        result = list(coder.stream_handler.show_send_output_stream(coder.runtime, iter(chunks)))
 
         assert len(result) == 1
-        assert len(coder.partial_response_tool_call) == 1
-        assert coder.partial_response_tool_call[0] is tc_chunk
+        assert len(coder._state.partial_response_tool_call) == 1
+        assert coder._state.partial_response_tool_call[0] is tc_chunk
 
 
 class TestShowSendOutputStreamFinishReason:
@@ -93,10 +93,10 @@ class TestShowSendOutputStreamFinishReason:
             ),
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="more"))]),
         ]
-        result = list(coder.show_send_output_stream(iter(chunks)))
+        result = list(coder.stream_handler.show_send_output_stream(coder.runtime, iter(chunks)))
 
         assert result == []
-        assert coder.partial_response_content == "done"
+        assert coder._state.partial_response_content == "done"
 
 
 class TestShowSendOutputContent:
@@ -112,9 +112,9 @@ class TestShowSendOutputContent:
                 )
             ]
         )
-        coder.show_send_output(completion)
+        coder.stream_handler.show_send_output(coder.runtime, completion)
 
-        assert coder.partial_response_content == "non-streaming response"
+        assert coder._state.partial_response_content == "non-streaming response"
         # Output is handled by send()'s finally block via io.ai_output(),
         # not by show_send_output directly.
 
@@ -137,10 +137,10 @@ class TestShowSendOutputToolCalls:
                 )
             ]
         )
-        coder.show_send_output(completion)
+        coder.stream_handler.show_send_output(coder.runtime, completion)
 
-        assert len(coder.partial_response_tool_call) == 1
-        chunk = coder.partial_response_tool_call[0]
+        assert len(coder._state.partial_response_tool_call) == 1
+        chunk = coder._state.partial_response_tool_call[0]
         assert isinstance(chunk, AdapterStreamChunk)
         delta = chunk.choices[0].delta
         assert delta.tool_calls[0]["index"] == 0
@@ -157,6 +157,7 @@ class TestSendIntegration:
         from unittest.mock import patch
         coder = _make_coder(tmp_path)
         coder.stream = True
+        coder.stream_handler.stream = True
 
         chunk = AdapterStreamChunk(
             choices=[AdapterStreamChoice(delta=AdapterDelta(content="streamed"))]
@@ -177,11 +178,11 @@ class TestSendIntegration:
         coder.io.log_llm_history = capture_log
 
         with patch.object(coder.io, "llm_stream_incomplete") as mock_incomplete:
-            result = list(coder.send([{"role": "user", "content": "hi"}]))
+            result = list(coder.stream_handler.send(coder.runtime, [{"role": "user", "content": "hi"}]))
 
         assert len(result) == 1
         assert result[0] is chunk
-        assert coder.partial_response_content == "streamed"
+        assert coder._state.partial_response_content == "streamed"
         assert logged[0] == ("TO LLM", str([{"role": "user", "content": "hi"}]))
         assert logged[1][0] == "LLM RESPONSE"
         assert "streamed" in logged[1][1]
@@ -191,6 +192,7 @@ class TestSendIntegration:
     def test_send_non_streaming(self, tmp_path):
         coder = _make_coder(tmp_path)
         coder.stream = False
+        coder.stream_handler.stream = False
 
         completion = AdapterCompletion(
             choices=[
@@ -215,10 +217,10 @@ class TestSendIntegration:
 
         coder.io.log_llm_history = capture_log
 
-        result = list(coder.send([{"role": "user", "content": "hi"}]))
+        result = list(coder.stream_handler.send(coder.runtime, [{"role": "user", "content": "hi"}]))
 
         assert result == []
-        assert coder.partial_response_content == "direct"
+        assert coder._state.partial_response_content == "direct"
         assert logged[0] == ("TO LLM", str([{"role": "user", "content": "hi"}]))
         assert logged[1][0] == "LLM RESPONSE"
         assert "direct" in logged[1][1]

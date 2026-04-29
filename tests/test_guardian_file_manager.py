@@ -23,14 +23,14 @@ class TestAbsRootPath:
     def test_abs_root_path_relative(self, tmp_path):
         """Relative path resolves to {root}/foo.py."""
         coder = _make_coder(tmp_path)
-        result = coder.abs_root_path("foo.py")
+        result = coder.file_manager.abs_root_path("foo.py")
         assert result == os.path.join(str(tmp_path), "foo.py")
 
     def test_abs_root_path_absolute_in_root(self, tmp_path):
         """Absolute in-root path passes through unchanged (modulo resolve)."""
         coder = _make_coder(tmp_path)
         abs_path = str(tmp_path / "bar.py")
-        result = coder.abs_root_path(abs_path)
+        result = coder.file_manager.abs_root_path(abs_path)
         assert result == str(Path(abs_path).resolve())
 
     def test_abs_root_path_absolute_outside_root_rejected(self, tmp_path):
@@ -38,13 +38,13 @@ class TestAbsRootPath:
         coder = _make_coder(tmp_path)
         abs_path = str((tmp_path.parent / "bar.py").resolve())
         with pytest.raises(FileAccessError):
-            coder.abs_root_path(abs_path)
+            coder.file_manager.abs_root_path(abs_path)
 
     def test_abs_root_path_dotdot_rejected(self, tmp_path):
         """../sibling/file.py is rejected instead of escaping root."""
         coder = _make_coder(tmp_path)
         with pytest.raises(FileAccessError):
-            coder.abs_root_path("../sibling/file.py")
+            coder.file_manager.abs_root_path("../sibling/file.py")
 
 
 # ===================================================================
@@ -57,7 +57,7 @@ class TestGetRelFname:
         """get_rel_fname(abs_path) returns a relative path from root."""
         coder = _make_coder(tmp_path)
         abs_path = str(tmp_path / "sub" / "a.py")
-        result = coder.get_rel_fname(abs_path)
+        result = coder.file_manager.get_rel_fname(abs_path)
         assert result == os.path.join("sub", "a.py")
 
     def test_get_rel_fname_already_relative(self, tmp_path):
@@ -65,7 +65,7 @@ class TestGetRelFname:
         coder = _make_coder(tmp_path)
         # Use root itself
         abs_path = str(tmp_path / "hello.py")
-        result = coder.get_rel_fname(abs_path)
+        result = coder.file_manager.get_rel_fname(abs_path)
         assert result == "hello.py"
 
 
@@ -84,8 +84,8 @@ class TestFnamesInitialization:
 
         coder = _make_coder(tmp_path, fnames=[str(a), str(b)])
 
-        assert str(a.resolve()) in coder.allowed_fnames
-        assert str(b.resolve()) in coder.allowed_fnames
+        assert str(a.resolve()) in coder.file_manager.allowed_fnames
+        assert str(b.resolve()) in coder.file_manager.allowed_fnames
 
     def test_fnames_nonexistent_creates_file(self, tmp_path):
         """Non-existent fnames are touched (created on disk)."""
@@ -95,7 +95,7 @@ class TestFnamesInitialization:
         coder = _make_coder(tmp_path, fnames=[str(f)])
 
         assert f.exists()
-        assert str(f.resolve()) in coder.allowed_fnames
+        assert str(f.resolve()) in coder.file_manager.allowed_fnames
 
     def test_fnames_nonfile_skipped(self, tmp_path):
         """Directory path is skipped with a warning (not added to allowed_fnames)."""
@@ -105,7 +105,7 @@ class TestFnamesInitialization:
 
         coder = _make_coder(tmp_path, fnames=[str(d)])
 
-        assert str(d.resolve()) not in coder.allowed_fnames
+        assert str(d.resolve()) not in coder.file_manager.allowed_fnames
 
 
 # ===================================================================
@@ -121,7 +121,7 @@ class TestReadOnlyFnamesInitialization:
 
         coder = _make_coder(tmp_path, read_only_fnames=["x.py"])
 
-        assert str(tmp_path / "x.py") in coder.abs_read_only_fnames
+        assert str(tmp_path / "x.py") in coder.file_manager.abs_read_only_fnames
 
 # ===================================================================
 # 5. get_abs_fnames_content
@@ -135,9 +135,9 @@ class TestGetAbsFnamesContent:
         f.write_text("print('hello')")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
 
-        pairs = list(coder.get_abs_fnames_content())
+        pairs = list(coder.file_manager.get_abs_fnames_content())
         assert len(pairs) == 1
         assert pairs[0] == (str(f), "print('hello')")
 
@@ -147,14 +147,14 @@ class TestGetAbsFnamesContent:
         f.write_text("gone soon")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
 
         # Delete the file from disk
         f.unlink()
 
-        pairs = list(coder.get_abs_fnames_content())
+        pairs = list(coder.file_manager.get_abs_fnames_content())
         assert len(pairs) == 0
-        assert str(f) not in coder.abs_fnames
+        assert str(f) not in coder.file_manager.abs_fnames
 
 
 # ===================================================================
@@ -169,10 +169,10 @@ class TestChooseFence:
         f.write_text("x = 1\n")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
-        coder.choose_fence()
+        coder.file_manager.abs_fnames.add(str(f))
+        coder.file_manager.choose_fence()
 
-        assert coder.fence == ("```", "```")
+        assert coder.file_manager.fence == ("```", "```")
 
     def test_choose_fence_conflict(self, tmp_path):
         """File contains triple-backticks -> choose_fence switches fence."""
@@ -180,12 +180,12 @@ class TestChooseFence:
         f.write_text("```\nconflict\n```\n")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
-        coder.choose_fence()
+        coder.file_manager.abs_fnames.add(str(f))
+        coder.file_manager.choose_fence()
 
-        assert coder.fence != ("```", "```")
+        assert coder.file_manager.fence != ("```", "```")
         # Should fall to the next non-conflicting fence (four backticks)
-        assert coder.fence == ("````", "````")
+        assert coder.file_manager.fence == ("````", "````")
 
 
 # ===================================================================
@@ -200,10 +200,10 @@ class TestGetFilesContent:
         f.write_text("val = 42")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
-        coder.fence = ("```", "```")
+        coder.file_manager.abs_fnames.add(str(f))
+        coder.file_manager.fence = ("```", "```")
 
-        content = coder.get_files_content()
+        content = coder.file_manager.get_files_content()
 
         assert "fmt.py" in content
         assert "```" in content
@@ -215,9 +215,9 @@ class TestGetFilesContent:
         ro.write_text("# readonly")
 
         coder = _make_coder(tmp_path, read_only_fnames=["readonly.py"])
-        coder.fence = ("```", "```")
+        coder.file_manager.fence = ("```", "```")
 
-        content = coder.get_read_only_files_content()
+        content = coder.file_manager.get_read_only_files_content()
 
         assert "readonly.py" in content
         assert "```" in content
@@ -238,10 +238,10 @@ class TestFileListingMethods:
         b.write_text("# b")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(a))
-        coder.abs_fnames.add(str(b))
+        coder.file_manager.abs_fnames.add(str(a))
+        coder.file_manager.abs_fnames.add(str(b))
 
-        result = coder.get_inchat_relative_files()
+        result = coder.file_manager.get_inchat_relative_files()
         assert set(result) == {"a.py", "b.py"}
 
     def test_get_all_abs_files(self, tmp_path):
@@ -250,9 +250,9 @@ class TestFileListingMethods:
         f.write_text("")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
 
-        result = coder.get_all_abs_files()
+        result = coder.file_manager.get_all_abs_files()
         assert result == {str(f)}
 
     def test_get_all_relative_files(self, tmp_path):
@@ -261,10 +261,10 @@ class TestFileListingMethods:
         f.write_text("")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
 
-        expected = coder.get_inchat_relative_files()
-        assert coder.get_all_relative_files() == expected
+        expected = coder.file_manager.get_inchat_relative_files()
+        assert coder.file_manager.get_all_relative_files() == expected
         assert str(f.name) in expected
 
 
@@ -280,11 +280,11 @@ class TestCmdAdd:
         f.write_text("x = 10")
 
         coder = _make_coder(tmp_path)
-        coder.allowed_fnames.add(str(f))
+        coder.file_manager.allowed_fnames.add(str(f))
 
-        result = coder._cmd_add("addable.py")
+        result = coder.slash_command_handler._cmd_add("addable.py")
 
-        assert str(f) in coder.abs_fnames
+        assert str(f) in coder.file_manager.abs_fnames
         assert result is not None
         assert "addable.py" in result
 
@@ -292,7 +292,7 @@ class TestCmdAdd:
         """_cmd_add on non-existent file warns and returns None."""
         coder = _make_coder(tmp_path)
 
-        result = coder._cmd_add("no_such_file.py")
+        result = coder.slash_command_handler._cmd_add("no_such_file.py")
 
         assert result is None
         captured = capsys.readouterr()
@@ -305,10 +305,10 @@ class TestCmdAdd:
         f.write_text("already here")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
-        coder.allowed_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
+        coder.file_manager.allowed_fnames.add(str(f))
 
-        result = coder._cmd_add("active.py")
+        result = coder.slash_command_handler._cmd_add("active.py")
 
         assert result is None
         captured = capsys.readouterr()
@@ -323,11 +323,11 @@ class TestCmdDrop:
         f.write_text("drop me")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
 
-        result = coder._cmd_drop("droppable.py")
+        result = coder.slash_command_handler._cmd_drop("droppable.py")
 
-        assert str(f) not in coder.abs_fnames
+        assert str(f) not in coder.file_manager.abs_fnames
         assert result is not None
         assert "droppable.py" in result
 
@@ -335,7 +335,7 @@ class TestCmdDrop:
         """_cmd_drop on non-active file warns."""
         coder = _make_coder(tmp_path)
 
-        result = coder._cmd_drop("not_active.py")
+        result = coder.slash_command_handler._cmd_drop("not_active.py")
 
         assert result is None
         captured = capsys.readouterr()
@@ -352,11 +352,11 @@ class TestCmdFiles:
         b.write_text("# b")
 
         coder = _make_coder(tmp_path)
-        coder.allowed_fnames.add(str(a))
-        coder.allowed_fnames.add(str(b))
-        coder.abs_fnames.add(str(b))
+        coder.file_manager.allowed_fnames.add(str(a))
+        coder.file_manager.allowed_fnames.add(str(b))
+        coder.file_manager.abs_fnames.add(str(b))
 
-        result = coder._cmd_files()
+        result = coder.slash_command_handler._cmd_files()
 
         assert result is None
         captured = capsys.readouterr()

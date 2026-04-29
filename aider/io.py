@@ -5,12 +5,11 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from rich.text import Text
-from rich.markdown import Markdown
+from aider.ui.input import get_multiline_input, get_fallback_reason
 
 from aider.exceptions import FileOperationError, FileReadError, FileWriteError, raise_from_os_error
 from aider.prompts import Prompts
-from aider.ui.console import console, stderr_console  # Rich console with neutral theme
+from aider.ui.console import console, stderr_console, print_styled, print_markdown, print_thinking_marker
 
 
 class DebugLogger:
@@ -82,7 +81,7 @@ class InputOutput:
         """General tool output (neutral)."""
         if not log_only:
             if bold:
-                console.print(Text(msg, style="bold"))
+                print_styled(msg, "bold")
             else:
                 console.print(msg)
 
@@ -100,15 +99,15 @@ class InputOutput:
     
     def action(self, msg):
         """Action in progress (bright cyan)."""
-        console.print(Text(msg, style="cyan"))
+        print_styled(msg, "cyan")
 
     def success(self, msg):
         """Success confirmation (green)."""
-        console.print(Text(msg, style="green"))
+        print_styled(msg, "green")
 
     def info(self, msg):
         """Informational message (cyan)."""
-        console.print(Text(msg, style="cyan"))
+        print_styled(msg, "cyan")
 
     # === File Operation Messages ===
     
@@ -184,20 +183,12 @@ class InputOutput:
     def llm_thinking(self):
         """Print status when model starts thinking/reasoning."""
         msg = self.prompts.ui.llm_thinking
-        # Use Text to avoid markup interpretation
-        text = Text()
-        text.append("[thinking]", style="yellow")
-        text.append(f" {msg}")
-        console.print(text)
+        print_thinking_marker(msg)
 
     def llm_thinking_complete(self):
         """Print status when model finishes thinking."""
         msg = self.prompts.ui.llm_thinking_complete
-        # Use Text to avoid markup interpretation
-        text = Text()
-        text.append("[thinking]", style="yellow")
-        text.append(f" {msg}")
-        console.print(text)
+        print_thinking_marker(msg)
 
     # === API/Retry Failure Messages ===
     
@@ -284,6 +275,18 @@ class InputOutput:
             msg = self.placeholder
             self.placeholder = None
             return msg
+
+        # Try prompt_toolkit first (lives in ui/input.py, never touches core directly)
+        result = get_multiline_input("> ")
+
+        if result is not None:
+            return result
+
+        # Fallback to plain input() when prompt_toolkit is unavailable
+        reason = get_fallback_reason()
+        print(f"[IO] prompt_toolkit {reason}, using fallback plain input", file=sys.stderr)
+        self.debug_logger.log("user", "input_fallback", {"reason": reason})
+
         try:
             return input("> ")
         except EOFError:
@@ -348,7 +351,7 @@ class InputOutput:
     def ai_output(self, msg):
         """Output from AI - render as markdown."""
         if self.pretty and msg:
-            console.print(Markdown(msg))
+            print_markdown(msg)
         else:
             console.print(msg)
 
@@ -356,9 +359,9 @@ class InputOutput:
         """Assistant output - render as markdown."""
         if pretty is None:
             pretty = self.pretty
-        
+
         if pretty and msg:
-            console.print(Markdown(msg))
+            print_markdown(msg)
         else:
             console.print(msg)
 

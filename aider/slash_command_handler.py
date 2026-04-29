@@ -17,7 +17,7 @@ class SlashCommandHandler:
         self.file_manager = file_manager
         self.io = io
 
-    def get_input(self, coder):
+    def get_input(self):
         """Get input from user with slash command support."""
         while True:
             # Convert absolute paths to relative for display
@@ -34,14 +34,14 @@ class SlashCommandHandler:
 
             # Handle slash commands
             if inp.startswith('/'):
-                result = self.handle_slash_command(coder, inp)
+                result = self.handle_slash_command(inp)
                 if result is not None:
                     return result
                 # If result is None, continue the loop to get more input
             else:
                 return inp
 
-    def handle_slash_command(self, coder, cmd):
+    def handle_slash_command(self, cmd):
         """Handle slash commands. Returns message to send, or None to continue."""
         parts = cmd.strip().split(maxsplit=1)
         if not parts:
@@ -57,13 +57,13 @@ class SlashCommandHandler:
             if not arg:
                 self.io.tool_warning(Prompts.get().errors.cmd_usage_add)
                 return None
-            return self._cmd_add(coder, arg)
+            return self._cmd_add(arg)
 
         elif command == '/drop':
             if not arg:
                 self.io.tool_warning(Prompts.get().errors.cmd_usage_drop)
                 return None
-            return self._cmd_drop(coder, arg)
+            return self._cmd_drop(arg)
 
         elif command == '/files' or command == '/ls':
             return self._cmd_files()
@@ -77,7 +77,7 @@ class SlashCommandHandler:
             self.io.tool_output(p.errors.type_help)
             return None
 
-    def _cmd_add(self, coder, filepath):
+    def _cmd_add(self, filepath):
         """Add a file to the active context."""
         try:
             abs_path = self.file_manager.abs_root_path(filepath)
@@ -119,7 +119,7 @@ class SlashCommandHandler:
         p = Prompts.get()
         return p.messages.cmd_add_result.format(path=rel_path, content=content)
 
-    def _cmd_drop(self, coder, filepath):
+    def _cmd_drop(self, filepath):
         """Remove a file from the active context."""
         try:
             abs_path = self.file_manager.abs_root_path(filepath)

@@ -1,5 +1,5 @@
 """
-Comprehensive tests for tool-based file editing via ToolProcessor pipeline.
+Comprehensive tests for tool-based file editing via ToolRuntime pipeline.
 """
 
 import pytest
@@ -68,7 +68,7 @@ class TestStrReplaceExecution:
         test_file.write_text("def old():\n    pass\n")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(test_file))
+        coder.file_manager.abs_fnames.add(str(test_file))
 
         tc = _make_tool_call("str_replace", {
             "path": "test.py",
@@ -84,7 +84,7 @@ class TestStrReplaceExecution:
 
     def test_edit_file_not_found(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(tmp_path / "nonexistent.py"))
+        coder.file_manager.abs_fnames.add(str(tmp_path / "nonexistent.py"))
 
         tc = _make_tool_call("str_replace", {
             "path": "nonexistent.py",
@@ -102,7 +102,7 @@ class TestStrReplaceExecution:
         test_file.write_text("def foo():\n    pass\n")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(test_file))
+        coder.file_manager.abs_fnames.add(str(test_file))
 
         tc = _make_tool_call("str_replace", {
             "path": "test.py",
@@ -120,7 +120,7 @@ class TestStrReplaceExecution:
         test_file.write_text("def existing():\n    pass\n")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(test_file))
+        coder.file_manager.abs_fnames.add(str(test_file))
 
         tc = _make_tool_call("str_replace", {
             "path": "test.py",
@@ -148,7 +148,7 @@ def func3():
 """)
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(test_file))
+        coder.file_manager.abs_fnames.add(str(test_file))
 
         tc = _make_tool_call("str_replace", {
             "path": "test.py",
@@ -168,7 +168,7 @@ def func3():
         test_file.write_text("    indented\n        more_indented\n")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(test_file))
+        coder.file_manager.abs_fnames.add(str(test_file))
 
         tc = _make_tool_call("str_replace", {
             "path": "test.py",
@@ -292,7 +292,7 @@ class TestDeleteFileExecution:
 
         _apply_tool_calls(coder, [tc])
 
-        assert coder.backup_manager.can_undo(str(test_file))
+        assert coder.tool_runtime.edit_applier.backup_manager.can_undo(str(test_file))
 
 
 class TestRenameFileExecution:

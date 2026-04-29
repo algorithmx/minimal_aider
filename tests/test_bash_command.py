@@ -5,7 +5,7 @@ Covers:
 - BashExecutor (local execution)
 - CommandExecutor base class (dangerous patterns, confirmation, history)
 - Coder.run_shell_commands() (suggestion system integration)
-- ToolProcessor bash handler (tool-call pipeline)
+- ToolRuntime bash handler (tool-call pipeline)
 """
 
 import pytest
@@ -344,117 +344,117 @@ class TestCoderRunShellCommands:
 
     def test_disabled_returns_empty(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = False
-        coder.partial_response_content = "```bash\necho hello\n```"
-        result = coder.run_shell_commands()
+        coder.shell_command_runner.suggest_shell_commands = False
+        coder._state.partial_response_content = "```bash\necho hello\n```"
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert result == ""
 
     def test_no_shell_blocks_returns_empty(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = "Just text, no commands"
-        result = coder.run_shell_commands()
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = "Just text, no commands"
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert result == ""
 
     def test_single_command_executed(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = "```bash\necho shell_cmd_test\n```"
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = "```bash\necho shell_cmd_test\n```"
         coder.io.confirm_ask = lambda *args, **kwargs: True
-        result = coder.run_shell_commands()
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert "shell_cmd_test" in result
         assert "Exit code: 0" in result
 
     def test_multiple_commands_executed(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = (
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = (
             "```bash\necho first\n```\n"
             "```bash\necho second\n```"
         )
         coder.io.confirm_ask = lambda *args, **kwargs: True
-        result = coder.run_shell_commands()
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert "first" in result
         assert "second" in result
 
     def test_user_rejection_skips_command(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = "```bash\necho rejected\n```"
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = "```bash\necho rejected\n```"
         coder.io.confirm_ask = lambda *args, **kwargs: False
-        result = coder.run_shell_commands()
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert result == ""
 
     def test_deduplication(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = (
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = (
             "```bash\necho dup\n```\n"
             "```bash\necho dup\n```"
         )
         coder.io.confirm_ask = lambda *args, **kwargs: True
-        result = coder.run_shell_commands()
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         # Should only execute once due to deduplication
         count = result.count("dup")
         assert count >= 1  # at least one execution
 
     def test_comments_filtered(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = "```bash\n# This is a comment\necho real_cmd\n```"
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = "```bash\n# This is a comment\necho real_cmd\n```"
         coder.io.confirm_ask = lambda *args, **kwargs: True
-        result = coder.run_shell_commands()
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert "real_cmd" in result
         assert "Exit code: 0" in result
 
     def test_output_added_to_chat_when_confirmed(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = "```bash\necho chat_output\n```"
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = "```bash\necho chat_output\n```"
         # First confirm: run command, Second confirm: add to chat
         confirm_calls = []
         def mock_confirm(*args, **kwargs):
             confirm_calls.append(args[0])
             return True
         coder.io.confirm_ask = mock_confirm
-        result = coder.run_shell_commands()
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert result != ""
         assert "chat_output" in result
         assert any("Add command output" in str(c) for c in confirm_calls)
 
     def test_output_not_added_when_rejected(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = "```bash\necho not_added\n```"
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = "```bash\necho not_added\n```"
         call_count = [0]
         def mock_confirm(*args, **kwargs):
             call_count[0] += 1
             # Confirm running, but reject adding to chat
             return call_count[0] == 1
         coder.io.confirm_ask = mock_confirm
-        result = coder.run_shell_commands()
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert result == ""
 
     def test_empty_shell_block_ignored(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = "```bash\n```"
-        result = coder.run_shell_commands()
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = "```bash\n```"
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert result == ""
 
     def test_shell_commands_list_populated(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
-        coder.partial_response_content = "```bash\necho one\n```\n```bash\necho two\n```"
+        coder.shell_command_runner.suggest_shell_commands = True
+        coder._state.partial_response_content = "```bash\necho one\n```\n```bash\necho two\n```"
         coder.io.confirm_ask = lambda *args, **kwargs: True
-        coder.run_shell_commands()
-        assert len(coder.shell_commands) == 2
-        assert "echo one" in coder.shell_commands
-        assert "echo two" in coder.shell_commands
+        coder.shell_command_runner.run(coder._state.partial_response_content)
+        assert len(coder.shell_command_runner.shell_commands) == 2
+        assert "echo one" in coder.shell_command_runner.shell_commands
+        assert "echo two" in coder.shell_command_runner.shell_commands
 
 
 # =============================================================================
-# ToolProcessor bash handler tests
+# ToolRuntime bash handler tests
 # =============================================================================
 
 class TestToolProcessorBashHandler:
@@ -540,12 +540,12 @@ class TestShellCommandIntegration:
     def test_suggestion_system_and_tool_call_coexist(self, tmp_path):
         """Both suggestion system and bash tool can work in same session."""
         coder = _make_coder(tmp_path)
-        coder.suggest_shell_commands = True
+        coder.shell_command_runner.suggest_shell_commands = True
 
         # Simulate a response with shell suggestion
-        coder.partial_response_content = "```bash\necho suggestion\n```"
+        coder._state.partial_response_content = "```bash\necho suggestion\n```"
         coder.io.confirm_ask = lambda *args, **kwargs: True
-        result = coder.run_shell_commands()
+        result = coder.shell_command_runner.run(coder._state.partial_response_content)
         assert "suggestion" in result
 
         # Also test bash tool call works

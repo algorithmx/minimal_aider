@@ -73,7 +73,7 @@ class AnthropicClient:
             else:
                 kwargs["http_client"] = httpx.Client(timeout=self.timeout, proxy=None)
             
-            self._client = anthropic.Anthropic(**kwargs)
+            self._client = anthropic.Anthropic(api_key=self.api_key, auth_token=None, **kwargs)
         
         return self._client
     

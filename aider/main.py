@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 from aider import __version__
 from aider.args import get_parser
-from aider.coder import Coder
+from aider.di import create_coder
 
 from aider.io import InputOutput
 from aider.llm_client import Model, register_models
@@ -64,6 +64,20 @@ def main(argv=None, input=None, output=None, return_coder=False):
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print(prompts.errors.api_key_not_set, file=sys.stderr)
         print(prompts.errors.api_key_help, file=sys.stderr)
+        return 1
+
+    # Hard-reject forbidden AUTH_TOKEN env vars
+    forbidden = []
+    if os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        forbidden.append("ANTHROPIC_AUTH_TOKEN")
+    if os.environ.get("OPENAI_AUTH_TOKEN"):
+        forbidden.append("OPENAI_AUTH_TOKEN")
+    if forbidden:
+        names = ", ".join(forbidden)
+        print(
+            prompts.errors.auth_token_forbidden.format(names=names),
+            file=sys.stderr,
+        )
         return 1
 
     # Create IO
@@ -151,7 +165,7 @@ def main(argv=None, input=None, output=None, return_coder=False):
     # Create Coder via factory
     try:
         # Create Coder with all dependencies injected via factory method
-        coder = Coder.create(
+        coder = create_coder(
             main_model=main_model,
             io=io,
             allowed_fnames=fnames,

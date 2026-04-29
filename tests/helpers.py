@@ -31,7 +31,7 @@ def _make_coder(tmp_path, fnames=None, read_only_fnames=None, dry_run=False, pro
     if read_only_fnames:
         for f in read_only_fnames:
             abs_f = str(tmp_path / f)
-            coder.abs_read_only_fnames.add(abs_f)
+            coder.file_manager.abs_read_only_fnames.add(abs_f)
     return coder
 
 
@@ -84,14 +84,14 @@ def _apply_tool_calls(coder, tool_calls):
         return set(), []
 
     resp = _make_tool_call_response(tool_calls)
-    before = len(coder.cur_messages)
-    coder.process_tool_calls(resp)
-    new_msgs = coder.cur_messages[before:]
+    before = len(coder._state.cur_messages)
+    coder.runtime.process_tool_calls(resp)
+    new_msgs = coder._state.cur_messages[before:]
 
     # Extract tool_result messages
     tool_results = [m for m in new_msgs if m.get("role") == "user"]
 
     # Edited files are tracked in aider_edited_files by _post_process
-    edited = set(coder.aider_edited_files)
+    edited = set(coder._state.aider_edited_files)
 
     return edited, tool_results

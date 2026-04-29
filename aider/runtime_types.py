@@ -20,6 +20,19 @@ class AgentSessionState:
     multi_response_content: str = ""
     aider_edited_files: Set[str] = field(default_factory=set)
 
+    def move_back(self, message=None):
+        """Archive cur_messages into done_messages, optionally with a followup."""
+        from aider.prompts import Prompts
+
+        self.done_messages += self.cur_messages
+        if message:
+            p = Prompts.get()
+            self.done_messages += [
+                dict(role="user", content=message),
+                dict(role="assistant", content=p.files.ok_reply),
+            ]
+        self.cur_messages = []
+
 
 @dataclass
 class ToolRequest:

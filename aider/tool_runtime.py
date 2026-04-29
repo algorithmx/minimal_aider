@@ -404,7 +404,6 @@ class ToolRuntime:
             except FileOperationError:
                 current_content = ""
 
-            self.edit_applier.backup_manager.backup_file(str(abs_path))
             new_content = do_replace(str(abs_path), current_content, old_str, new_str)
 
             if new_content is None:
@@ -416,6 +415,10 @@ class ToolRuntime:
                     error_msg += "\n\n" + self.prompts.errors.did_you_mean.format(similar=similar)
                 raise SearchReplaceError(error_msg)
 
+            if self.dry_run:
+                return self.prompts.ui.successfully_edited.format(path=path)
+
+            self.edit_applier.backup_manager.backup_file(str(abs_path))
             self.workspace_service.write_text(path, new_content)
             self.io.file_edited(self.file_manager.get_rel_fname(str(abs_path)))
             return self.prompts.ui.successfully_edited.format(path=path)
@@ -428,6 +431,9 @@ class ToolRuntime:
             if abs_path.exists():
                 raise FileAlreadyExistsError(self.prompts.errors.file_already_exists.format(path=path))
 
+            if self.dry_run:
+                return self.prompts.ui.successfully_created.format(path=path)
+
             self.edit_applier.backup_manager.backup_file(str(abs_path))
             self.workspace_service.write_text(path, content)
             self.file_manager.abs_fnames.add(str(abs_path))
@@ -437,6 +443,10 @@ class ToolRuntime:
         if tool_name == "delete_file":
             path = args["path"]
             abs_path = self.workspace_service.resolve_existing_file(path)
+
+            if self.dry_run:
+                return self.prompts.ui.successfully_deleted.format(path=path)
+
             self.edit_applier.backup_manager.backup_file(str(abs_path))
             self.workspace_service.delete_file(path)
             self.io.file_deleted(self.file_manager.get_rel_fname(str(abs_path)))
@@ -450,6 +460,9 @@ class ToolRuntime:
 
             if new_abs.exists():
                 raise FileAlreadyExistsError(self.prompts.errors.file_already_exists.format(path=new_path))
+
+            if self.dry_run:
+                return self.prompts.ui.successfully_renamed.format(old_path=old_path, new_path=new_path)
 
             self.edit_applier.backup_manager.backup_file(str(old_abs))
             self.edit_applier.backup_manager.backup_file(str(new_abs))

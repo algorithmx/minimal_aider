@@ -33,7 +33,7 @@ class TestNewFileCreation:
         assert "def hello():" in content
         assert "Hello, World!" in content
 
-        assert str(new_file_path) in coder.abs_fnames
+        assert str(new_file_path) in coder.file_manager.abs_fnames
 
     def test_existing_file_edit_requires_chat(self, tmp_path):
         """Test that editing existing files requires them to be in chat."""
@@ -41,7 +41,7 @@ class TestNewFileCreation:
         existing_file.write_text("def old():\n    pass\n")
 
         coder = _make_coder(tmp_path, fnames=[])
-        coder.abs_fnames.add(str(existing_file))
+        coder.file_manager.abs_fnames.add(str(existing_file))
 
         tc = _make_tool_call(
             "str_replace",
@@ -79,7 +79,7 @@ class TestNewFileCreation:
         content = new_file.read_text()
         assert "def helper():" in content
 
-        assert str(new_file) in coder.abs_fnames
+        assert str(new_file) in coder.file_manager.abs_fnames
 
 
 class TestToolBasedEditingEdgeCases:

@@ -283,22 +283,71 @@ def build_tool_call_from_chunks(chunks):
     )
 
 
-def convert_messages(messages):
-    """Convert OpenAI-style messages to Anthropic format."""
-    system_parts = []
-    anthropic_messages = []
+def _is_cache_marked_block(block):
+    """Return True if *block* is a dict containing a ``cache_control`` key."""
+    return isinstance(block, dict) and "cache_control" in block
 
-    for msg in messages:
+
+def _has_cache_control(content):
+    """Return True if *content* (str or list) carries a cache_control marker."""
+    if isinstance(content, list):
+        return any(_is_cache_marked_block(b) for b in content)
+    return False
+
+
+def convert_messages(messages):
+    """Convert OpenAI-style messages to Anthropic format.
+
+    When message content is already a list of content blocks (e.g. after
+    ``ChatChunks.add_cache_control_headers`` has run) the list is passed
+    through untouched so that ``cache_control`` markers survive.
+
+    Returns ``(system, anthropic_messages)`` where *system* may be a str
+    (no caching) or a list of content-block dicts (with cache markers).
+    """
+    system_text_parts = []
+    system_block_lists = []
+    anthropic_messages = []
+    i = 0
+
+    while i < len(messages):
+        msg = messages[i]
         role = msg.get("role")
         content = msg.get("content")
 
         if role == "system":
             if isinstance(content, str):
-                system_parts.append(content)
+                system_text_parts.append(content)
+            elif isinstance(content, list):
+                # Content-block array — preserve for cache_control
+                system_text_parts.append(None)
+                system_block_lists.append(content)
             elif content:
-                system_parts.append(str(content))
-        elif role in ("user", "assistant"):
+                system_text_parts.append(str(content))
+            i += 1
+
+        elif role == "assistant":
+            # Collect tool_calls — may be in this message OR in a
+            # consecutive next assistant message (see AgentRuntime
+            # double-append bug: append_assistant_reply + process_tool_calls).
+            tool_call_defs = msg.get("tool_calls")
+
+            # Merge consecutive assistant messages
+            next_idx = i + 1
+            while next_idx < len(messages) and messages[next_idx].get("role") == "assistant":
+                next_tool_calls = messages[next_idx].get("tool_calls")
+                if next_tool_calls:
+                    tool_call_defs = next_tool_calls
+                next_idx += 1
+            i = next_idx  # Skip merged assistant messages
+
+            anthropic_messages.append(
+                _assistant_msg_to_anthropic(content, tool_call_defs))
+
+        elif role == "user":
             anthropic_messages.append({"role": role, "content": content})
+            i += 1
+
         elif role == "tool":
             tool_call_id = msg.get("tool_call_id", "")
             tool_content = msg.get("content", "")
@@ -314,9 +363,66 @@ def convert_messages(messages):
                     ],
                 }
             )
+            i += 1
 
-    system = "\n\n".join(system_parts) if system_parts else None
+        else:
+            i += 1
+
+    # Assemble system parameter
+    if system_block_lists:
+        system = []
+        block_idx = 0
+        for part in system_text_parts:
+            if part is None:
+                system.extend(system_block_lists[block_idx])
+                block_idx += 1
+            else:
+                system.append({"type": "text", "text": part})
+    elif system_text_parts:
+        system = "\n\n".join(system_text_parts)
+    else:
+        system = None
+
     return system, anthropic_messages
+
+
+def _assistant_msg_to_anthropic(content, tool_call_defs):
+    """Build an Anthropic-format assistant message from text content and
+    optional OpenAI-format *tool_call_defs*.
+
+    Returns a dict with ``role: "assistant"`` and ``content`` that is
+    either a plain string (text-only) or a list of content blocks
+    (text + tool_use blocks).
+    """
+    text = content or ""
+
+    if not tool_call_defs:
+        return {"role": "assistant", "content": text}
+
+    blocks = []
+    if text.strip():
+        blocks.append({"type": "text", "text": text})
+
+    for tc in tool_call_defs:
+        fn = tc.get("function", {})
+        tool_name = fn.get("name", "")
+        args_str = fn.get("arguments", "{}")
+        try:
+            tool_input = json.loads(args_str) if isinstance(args_str, str) else args_str
+        except json.JSONDecodeError:
+            tool_input = {}
+
+        blocks.append({
+            "type": "tool_use",
+            "id": tc.get("id", ""),
+            "name": tool_name,
+            "input": tool_input,
+        })
+
+    if not blocks:
+        return {"role": "assistant", "content": text}
+
+    return {"role": "assistant", "content": blocks}
 
 
 def convert_tools(tools):

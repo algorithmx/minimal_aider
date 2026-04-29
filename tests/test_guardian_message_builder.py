@@ -20,7 +20,7 @@ class TestFormatChatChunksSystemPrompt:
 
     def test_format_chat_chunks_system_prompt(self, tmp_path):
         coder = _make_coder(tmp_path)
-        chunks = coder.format_chat_chunks()
+        chunks = coder.message_builder.format_chat_chunks(coder.main_model, coder._state.done_messages, coder._state.cur_messages)
 
         assert len(chunks.system) == 1
         msg = chunks.system[0]
@@ -42,7 +42,7 @@ class TestFormatChatChunksCustomPrefix:
             'cache_control': False, 'edit_format': 'whole',
         })()
 
-        chunks = coder.format_chat_chunks()
+        chunks = coder.message_builder.format_chat_chunks(coder.main_model, coder._state.done_messages, coder._state.cur_messages)
 
         assert len(chunks.system) == 1
         msg = chunks.system[0]
@@ -65,7 +65,7 @@ class TestFormatChatChunksNoSystemPrompt:
             'cache_control': False, 'edit_format': 'whole',
         })()
 
-        chunks = coder.format_chat_chunks()
+        chunks = coder.message_builder.format_chat_chunks(coder.main_model, coder._state.done_messages, coder._state.cur_messages)
 
         assert len(chunks.system) == 2
         assert chunks.system[0]["role"] == "user"
@@ -78,7 +78,7 @@ class TestFormatChatChunksOrdering:
 
     def test_format_chat_chunks_ordering(self, tmp_path):
         coder = _make_coder(tmp_path)
-        chunks = coder.format_chat_chunks()
+        chunks = coder.message_builder.format_chat_chunks(coder.main_model, coder._state.done_messages, coder._state.cur_messages)
 
         all_msgs = chunks.all_messages()
 
@@ -107,10 +107,10 @@ class TestGetChatFilesMessagesAllowedFiles:
         f1.write_text("print('hello')")
         f2 = tmp_path / "utils.py"
         f2.write_text("x = 1")
-        coder.allowed_fnames.add(str(f1))
-        coder.allowed_fnames.add(str(f2))
+        coder.file_manager.allowed_fnames.add(str(f1))
+        coder.file_manager.allowed_fnames.add(str(f2))
 
-        messages = coder.get_chat_files_messages()
+        messages = coder.message_builder.get_chat_files_messages(coder.main_model)
 
         # Should produce a user/assistant pair
         assert len(messages) >= 2
@@ -130,9 +130,9 @@ class TestGetChatFilesMessagesActiveFiles:
         # Add active files (files currently in context)
         f1 = tmp_path / "active.py"
         f1.write_text("pass")
-        coder.abs_fnames.add(str(f1))
+        coder.file_manager.abs_fnames.add(str(f1))
 
-        messages = coder.get_chat_files_messages()
+        messages = coder.message_builder.get_chat_files_messages(coder.main_model)
 
         assert len(messages) >= 2
         user_msg = messages[0]
@@ -148,7 +148,7 @@ class TestGetChatFilesMessagesNoFiles:
         coder = _make_coder(tmp_path)
 
         # No allowed_fnames and no abs_fnames
-        messages = coder.get_chat_files_messages()
+        messages = coder.message_builder.get_chat_files_messages(coder.main_model)
 
         assert len(messages) >= 2
         user_msg = messages[0]
@@ -166,7 +166,7 @@ class TestGetReadonlyFilesMessagesContent:
 
         coder = _make_coder(tmp_path, read_only_fnames=["config.txt"])
 
-        messages = coder.get_readonly_files_messages()
+        messages = coder.message_builder.get_readonly_files_messages(coder.main_model)
 
         assert len(messages) >= 2
         assert messages[0]["role"] == "user"
@@ -181,7 +181,7 @@ class TestGetReadonlyFilesMessagesEmpty:
     def test_get_readonly_files_messages_empty(self, tmp_path):
         coder = _make_coder(tmp_path)
 
-        messages = coder.get_readonly_files_messages()
+        messages = coder.message_builder.get_readonly_files_messages(coder.main_model)
 
         assert messages == []
 
@@ -190,7 +190,7 @@ class TestChatChunksAllMessagesConcatenation:
     """Test 11: all_messages() correctly flattens all chunk lists."""
 
     def test_chat_chunks_all_messages_concatenation(self, tmp_path):
-        from aider.coder import ChatChunks
+        from aider.message_builder import ChatChunks
 
         chunks = ChatChunks()
         chunks.system = [{"role": "system", "content": "sys"}]
@@ -220,7 +220,7 @@ class TestChatChunksCacheMethods:
     """Test 12: add_cache_control_headers() and cacheable_messages() work."""
 
     def test_chat_chunks_cache_methods(self, tmp_path):
-        from aider.coder import ChatChunks
+        from aider.message_builder import ChatChunks
 
         chunks = ChatChunks()
         chunks.system = [{"role": "system", "content": "sys"}]

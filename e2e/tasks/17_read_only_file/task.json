@@ -1,0 +1,8 @@
+{
+    "description": "Use a read-only reference file to guide code written into an editable file, without modifying the reference",
+    "category": "file_access",
+    "difficulty": 2,
+    "files_to_add": ["main.py"],
+    "files_to_read": ["reference.py"],
+    "timeout": 120
+}

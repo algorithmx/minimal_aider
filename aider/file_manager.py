@@ -41,6 +41,53 @@ class FileManager:
         self.fences = all_fences
         self.fence = self.fences[0]
 
+    def initialize_files(self, fnames=None, allowed_fnames=None, read_only_fnames=None):
+        """Process and register initial files (fnames + allowed_fnames) and read-only files."""
+        from pathlib import Path
+
+        from aider.prompts import Prompts
+        from aider.utils import touch_file
+
+        all_allowed = (fnames or []) + (allowed_fnames or [])
+        for fname in all_allowed:
+            try:
+                abs_fname = self.abs_root_path(fname)
+            except FileAccessError as e:
+                self.io.tool_warning(str(e))
+                continue
+
+            fname_path = Path(abs_fname)
+            if not fname_path.exists():
+                if touch_file(fname_path):
+                    self.io.file_created(fname_path)
+                else:
+                    p = Prompts.get()
+                    self.io.tool_warning(p.errors.cannot_create.format(fname=fname_path))
+                    continue
+
+            if not fname_path.is_file():
+                p = Prompts.get()
+                self.io.tool_warning(p.errors.skipping_not_file.format(fname=fname_path))
+                continue
+
+            self.allowed_fnames.add(str(fname_path.resolve()))
+
+        if self.allowed_fnames:
+            self.io.files_allowed(len(self.allowed_fnames))
+
+        if read_only_fnames:
+            for fname in read_only_fnames:
+                try:
+                    abs_fname = self.abs_root_path(fname)
+                except FileAccessError as e:
+                    self.io.tool_warning(str(e))
+                    continue
+                if os.path.exists(abs_fname):
+                    self.abs_read_only_fnames.add(abs_fname)
+                else:
+                    p = Prompts.get()
+                    self.io.tool_warning(p.errors.read_only_not_exist.format(fname=fname))
+
     def abs_root_path(self, path):
         """Get absolute path. If path is already absolute, return it."""
         if self.workspace_service is not None:

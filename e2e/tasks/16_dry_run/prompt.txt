@@ -1,0 +1,1 @@
+Add a new function called decrement(x) to counter.py that returns x - 1. Also add a function called reset() that returns 0.

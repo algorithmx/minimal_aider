@@ -30,7 +30,12 @@ def _get_client():
     base_url = os.environ.get("ANTHROPIC_BASE_URL")
     if base_url:
         kwargs["base_url"] = base_url
-    return anthropic.Anthropic(timeout=30, **kwargs)
+    return anthropic.Anthropic(
+        timeout=30,
+        api_key=os.environ.get("ANTHROPIC_API_KEY"),
+        auth_token=None,
+        **kwargs,
+    )
 
 
 def _get_model():
@@ -117,19 +122,19 @@ class TestLLMClient:
 class TestCoder:
     def test_coder_creation(self):
         """Test creating a Coder instance."""
-        from aider.coder import Coder
+        from aider.di import create_coder
         from aider.io import InputOutput
         from aider.llm import Model
 
         io = InputOutput()
         model = Model(_get_model())
 
-        coder = Coder(main_model=model, io=io, fnames=[])
+        coder = create_coder(main_model=model, io=io, edit_format="whole", fnames=[])
         assert coder.main_model.name == _get_model()
 
     def test_coder_with_files(self, tmp_path):
         """Test Coder with files."""
-        from aider.coder import Coder
+        from aider.di import create_coder
         from aider.io import InputOutput
         from aider.llm import Model
 
@@ -140,8 +145,10 @@ class TestCoder:
         io = InputOutput()
         model = Model(_get_model())
 
-        coder = Coder(main_model=model, io=io, fnames=[str(test_file)])
-        assert len(coder.abs_fnames) == 1
+        coder = create_coder(
+            main_model=model, io=io, edit_format="whole",
+            fnames=[str(test_file)], root=str(tmp_path))
+        assert len(coder.file_manager.allowed_fnames) == 1
 
 
 class TestEndToEnd:

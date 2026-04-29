@@ -1,0 +1,1 @@
+Rename the file config.py to settings.py. Then update main.py so it imports AppConfig from settings.py instead of config.py. Do not change any behavior of the code.

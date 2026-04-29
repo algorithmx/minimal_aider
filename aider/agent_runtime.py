@@ -19,14 +19,16 @@ class AgentRuntime:
     """Owns mutable conversation state and runtime-oriented helper operations."""
 
     def __init__(self, state, main_model, message_builder, tool_runtime, io,
-                 stream=False, add_cache_headers=False):
+                 stream_handler, stream=False, add_cache_headers=False, verbose=False):
         self.state = state
         self.main_model = main_model
         self.message_builder = message_builder
         self.tool_runtime = tool_runtime
         self.io = io
+        self.stream_handler = stream_handler
         self.stream = stream
         self.add_cache_headers = add_cache_headers
+        self.verbose = verbose
 
     @property
     def cur_messages(self):
@@ -133,7 +135,55 @@ class AgentRuntime:
     def get_tool_list(self):
         return self.tool_runtime.get_tool_list()
 
-    def run_turn(self, coder, inp):
+    def check_tokens(self, messages):
+        """Check if messages fit within token limits."""
+        input_tokens = self.main_model.token_count(messages)
+        max_input_tokens = self.main_model.info.get("max_input_tokens") or 0
+
+        if max_input_tokens and input_tokens >= max_input_tokens:
+            p = Prompts.get()
+            self.io.tool_error(
+                p.ui.token_limit_exceeded.format(
+                    input_tokens=input_tokens,
+                    max_input_tokens=max_input_tokens,
+                    model_name=self.main_model.name
+                )
+            )
+            self.io.tool_output(p.ui.to_reduce_chat)
+            self.io.tool_output(p.ui.reduce_drop)
+            self.io.tool_output(p.ui.reduce_clear)
+            self.io.tool_output(p.ui.reduce_smaller)
+
+            if not self.io.confirm_ask(Prompts.get().messages.try_proceed):
+                return False
+        return True
+
+    def _show_exhausted_error(self):
+        """Show error when token limit is exhausted."""
+        output_tokens = 0
+        if self.partial_response_content:
+            output_tokens = self.main_model.token_count(self.partial_response_content)
+        max_output_tokens = self.main_model.info.get("max_output_tokens") or 0
+
+        input_tokens = self.main_model.token_count(self.format_messages().all_messages())
+        max_input_tokens = self.main_model.info.get("max_input_tokens") or 0
+
+        total_tokens = input_tokens + output_tokens
+
+        p = Prompts.get()
+        res = ["", p.errors.token_limit_title.format(model_name=self.main_model.name), ""]
+        res.append(p.errors.input_tokens.format(input_tokens=input_tokens, max_input_tokens=max_input_tokens))
+        res.append(p.errors.output_tokens.format(output_tokens=output_tokens, max_output_tokens=max_output_tokens))
+        res.append(p.errors.total_tokens.format(total_tokens=total_tokens, max_input_tokens=max_input_tokens))
+        res.append("")
+        res.append(p.errors.reduce_tokens_title)
+        res.append(p.errors.reduce_tokens_drop)
+        res.append(p.errors.reduce_tokens_clear)
+        res.append(p.errors.reduce_tokens_split)
+
+        self.io.tool_error("\n".join(res))
+
+    def run_turn(self, inp):
         self.append_user_message(inp)
         pending_tool_followup = False
 
@@ -141,10 +191,10 @@ class AgentRuntime:
             chunks = self.format_messages()
             messages = chunks.all_messages()
 
-            if not coder.check_tokens(messages):
+            if not self.check_tokens(messages):
                 return
 
-            if coder.verbose:
+            if self.verbose:
                 from aider.utils import show_messages
 
                 show_messages(messages)
@@ -159,7 +209,7 @@ class AgentRuntime:
             try:
                 while True:
                     try:
-                        yield from coder.send(messages)
+                        yield from self.stream_handler.send(self, messages)
                         break
                     except api_ex.exceptions_tuple() as err:
                         ex_info = api_ex.get_ex_info(err)
@@ -168,8 +218,8 @@ class AgentRuntime:
                             exhausted = True
                             self.io.token_limit_hit(
                                 "context_window",
-                                coder.main_model.token_count(messages)
-                                if hasattr(coder.main_model, "token_count")
+                                self.main_model.token_count(messages)
+                                if hasattr(self.main_model, "token_count")
                                 else 0,
                             )
                             break
@@ -198,7 +248,7 @@ class AgentRuntime:
 
                     except FinishReasonLength:
                         self.io.token_limit_hit("output_limit")
-                        if not coder.main_model.info.get("supports_assistant_prefill"):
+                        if not self.main_model.info.get("supports_assistant_prefill"):
                             exhausted = True
                             break
 
@@ -228,7 +278,7 @@ class AgentRuntime:
             self.append_assistant_reply()
 
             if exhausted:
-                coder.show_exhausted_error()
+                self._show_exhausted_error()
                 return
 
             if interrupted:
@@ -240,21 +290,21 @@ class AgentRuntime:
 
             tool_call_response = build_tool_call_from_chunks(self.partial_response_tool_call)
 
-            if coder.num_tool_calls >= coder.max_tool_calls:
+            if self.tool_runtime.num_tool_calls >= self.tool_runtime.max_tool_calls:
                 self.io.tool_warning(
-                    Prompts.get().errors.max_tool_calls.format(max=coder.max_tool_calls)
+                    Prompts.get().errors.max_tool_calls.format(max=self.tool_runtime.max_tool_calls)
                 )
-                coder.num_tool_calls = 0
+                self.tool_runtime.num_tool_calls = 0
                 break
 
-            tool_result = coder.process_tool_calls(tool_call_response)
+            tool_result = self.process_tool_calls(tool_call_response)
             if tool_result:
                 pending_tool_followup = True
                 continue
 
             had_tool_calls = pending_tool_followup
             pending_tool_followup = False
-            coder.num_tool_calls = 0
+            self.tool_runtime.num_tool_calls = 0
 
             if had_tool_calls and tool_call_response:
                 self.io.tool_warning("Tool calls were present but could not be processed")

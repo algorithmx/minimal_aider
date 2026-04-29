@@ -1,0 +1,7 @@
+{
+    "description": "Delete a specified file using the delete_file tool",
+    "category": "file_operations",
+    "difficulty": 1,
+    "files_to_add": ["temp_data.py", "keep.py"],
+    "timeout": 90
+}

@@ -152,39 +152,6 @@ class IMessageBuilder(Protocol):
         ...
 
 
-@runtime_checkable
-class IToolProcessor(Protocol):
-    """Interface for tool processing."""
-    
-    @property
-    def num_tool_calls(self) -> int:
-        """Get number of tool calls made."""
-        ...
-    
-    @num_tool_calls.setter
-    def num_tool_calls(self, value: int) -> None:
-        """Set number of tool calls."""
-        ...
-    
-    @property
-    def max_tool_calls(self) -> int:
-        """Get maximum allowed tool calls."""
-        ...
-    
-    @max_tool_calls.setter
-    def max_tool_calls(self, value: int) -> None:
-        """Set maximum allowed tool calls."""
-        ...
-    
-    def get_tool_list(self) -> List[Dict]:
-        """Get list of available tools."""
-        ...
-    
-    def process_tool_calls(self, tool_call_response: Any, cur_messages: List[Dict], edited_files: Set[str]) -> Any:
-        """Process tool calls from LLM response."""
-        ...
-
-
 # =============================================================================
 # Loop and Stream Interfaces
 # =============================================================================
@@ -193,11 +160,11 @@ class IToolProcessor(Protocol):
 class IStreamHandler(Protocol):
     """Interface for stream handling."""
     
-    def send(self, coder: Any, messages: List[Dict], model: Any = None, functions: Any = None):
+    def send(self, runtime: Any, messages: List[Dict], functions: Any = None):
         """Send messages and handle streaming response."""
         ...
     
-    def show_send_output_stream(self, coder: Any, completion: Any):
+    def show_send_output_stream(self, runtime: Any, completion: Any):
         """Stream output from LLM."""
         ...
 
@@ -206,11 +173,11 @@ class IStreamHandler(Protocol):
 class ISlashCommandHandler(Protocol):
     """Interface for slash command handling."""
     
-    def get_input(self, coder: Any) -> str:
+    def get_input(self) -> str:
         """Get input from user with slash command support."""
         ...
     
-    def handle_slash_command(self, coder: Any, cmd: str) -> Optional[str]:
+    def handle_slash_command(self, cmd: str) -> Optional[str]:
         """Handle a slash command."""
         ...
 

@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VENV_PYTHON = ROOT / ".venv" / "bin" / "python"
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 AIDER_MODULE = "aider"
-DEFAULT_MODEL = "glm-4.5-air"
+DEFAULT_MODEL = "glm-5"
 
 # ── Colours ──────────────────────────────────────────────────────────────
 GREEN = "\033[92m"
@@ -50,10 +50,11 @@ def build_env():
             key, val = key.strip(), val.strip().strip('"').strip("'")
             env[key] = val
 
-    # Unset proxies
+    # Unset proxies and Claude Code auth tokens
     for k in [
         "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
         "ALL_PROXY", "all_proxy", "no_proxy", "NO_PROXY",
+        "ANTHROPIC_AUTH_TOKEN", "OPENAI_AUTH_TOKEN",
     ]:
         env.pop(k, None)
 
@@ -114,6 +115,14 @@ def run_task(task_dir, meta, env, model=None, keep_tmp=False):
             aider_args.extend(["--provider", meta["provider"]])
         for f in files_to_add:
             aider_args.append(str(workdir / f))
+
+        # Add read-only files via --read
+        for f in meta.get("files_to_read", []):
+            aider_args.extend(["--read", str(workdir / f)])
+
+        # Inject arbitrary extra CLI args from task.json
+        for arg in meta.get("cli_args", []):
+            aider_args.append(arg)
 
         # Add SSH args if task specifies remote exec
         if meta.get("ssh_host"):

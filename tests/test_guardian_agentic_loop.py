@@ -7,7 +7,7 @@ delegates to AgentRuntime.run_turn() — the authoritative agentic core.
 
 import pytest
 
-from aider.coder import FinishReasonLength
+from aider.agent_runtime import FinishReasonLength
 
 from tests.helpers import _make_coder
 
@@ -23,29 +23,29 @@ class TestSendMessageNoToolCalls:
     def test_send_message_no_tool_calls(self, tmp_path, monkeypatch):
         coder = _make_coder(tmp_path)
 
-        def mock_send(messages):
-            coder.multi_response_content = "mock response"
+        def mock_send(runtime, messages):
+            runtime.multi_response_content = "mock response"
             yield from []
 
-        monkeypatch.setattr(coder, "send", mock_send)
+        monkeypatch.setattr(coder.stream_handler, "send", mock_send)
 
-        list(coder.send_message("hello"))
+        list(coder.runtime.run_turn("hello"))
 
         # User message appended
-        assert coder.cur_messages[0] == {"role": "user", "content": "hello"}
+        assert coder._state.cur_messages[0] == {"role": "user", "content": "hello"}
         # Assistant reply added
-        assert coder.cur_messages[-1] == {"role": "assistant", "content": "mock response"}
+        assert coder._state.cur_messages[-1] == {"role": "assistant", "content": "mock response"}
 
     def test_send_message_uses_runtime_backed_state(self, tmp_path, monkeypatch):
         coder = _make_coder(tmp_path)
 
-        def mock_send(messages):
-            coder.runtime.multi_response_content = "runtime response"
+        def mock_send(runtime, messages):
+            runtime.multi_response_content = "runtime response"
             yield from []
 
-        monkeypatch.setattr(coder, "send", mock_send)
+        monkeypatch.setattr(coder.stream_handler, "send", mock_send)
 
-        list(coder.send_message("hello"))
+        list(coder.runtime.run_turn("hello"))
 
         assert coder.runtime.cur_messages[0] == {"role": "user", "content": "hello"}
         assert coder.runtime.cur_messages[-1] == {"role": "assistant", "content": "runtime response"}
@@ -57,14 +57,14 @@ class TestSendMessageWithToolCalls:
 
     def test_send_message_with_tool_calls(self, tmp_path, monkeypatch):
         coder = _make_coder(tmp_path)
-        coder.num_tool_calls = 0
+        coder.tool_runtime.num_tool_calls = 0
 
         send_calls = [0]
 
-        def mock_send(messages):
+        def mock_send(runtime, messages):
             send_calls[0] += 1
-            coder.partial_response_content = f"response {send_calls[0]}"
-            coder.partial_response_tool_call = []
+            runtime.partial_response_content = f"response {send_calls[0]}"
+            runtime.partial_response_tool_call = []
             yield from []
 
         process_calls = [0]
@@ -72,21 +72,21 @@ class TestSendMessageWithToolCalls:
         def mock_process_tool_calls(resp):
             process_calls[0] += 1
             if process_calls[0] == 1:
-                coder.num_tool_calls += 1
+                coder.tool_runtime.num_tool_calls += 1
                 return True
             return False
 
-        monkeypatch.setattr(coder, "send", mock_send)
-        monkeypatch.setattr(coder, "process_tool_calls", mock_process_tool_calls)
+        monkeypatch.setattr(coder.stream_handler, "send", mock_send)
+        monkeypatch.setattr(coder.runtime, "process_tool_calls", mock_process_tool_calls)
 
-        list(coder.send_message("hello"))
+        list(coder.runtime.run_turn("hello"))
 
         # send() called twice because first iteration had tool calls
         assert send_calls[0] == 2
         # num_tool_calls incremented once
-        assert coder.num_tool_calls == 0  # reset on second iteration
+        assert coder.tool_runtime.num_tool_calls == 0  # reset on second iteration
         # Two assistant replies in cur_messages
-        assistant_msgs = [m for m in coder.cur_messages if m["role"] == "assistant"]
+        assistant_msgs = [m for m in coder._state.cur_messages if m["role"] == "assistant"]
         assert len(assistant_msgs) == 2
 
 
@@ -95,22 +95,22 @@ class TestSendMessageToolCallLimit:
 
     def test_send_message_tool_call_limit(self, tmp_path, monkeypatch, capsys):
         coder = _make_coder(tmp_path)
-        coder.max_tool_calls = 3
-        coder.num_tool_calls = 3  # already at limit
+        coder.tool_runtime.max_tool_calls = 3
+        coder.tool_runtime.num_tool_calls = 3  # already at limit
 
-        def mock_send(messages):
-            coder.multi_response_content = "mock response"
+        def mock_send(runtime, messages):
+            runtime.multi_response_content = "mock response"
             yield from []
 
-        monkeypatch.setattr(coder, "send", mock_send)
+        monkeypatch.setattr(coder.stream_handler, "send", mock_send)
 
-        list(coder.send_message("hello"))
+        list(coder.runtime.run_turn("hello"))
 
         captured = capsys.readouterr()
         combined = captured.out + captured.err
         assert "Reached maximum of 3 tool calls" in combined
         # Counter is reset and loop breaks after warning
-        assert coder.num_tool_calls == 0
+        assert coder.tool_runtime.num_tool_calls == 0
 
 
 class TestSendMessageExhausted:
@@ -120,13 +120,13 @@ class TestSendMessageExhausted:
         coder = _make_coder(tmp_path)
         coder.main_model.info["supports_assistant_prefill"] = False
 
-        def mock_send(messages):
+        def mock_send(runtime, messages):
             raise FinishReasonLength()
             yield
 
-        monkeypatch.setattr(coder, "send", mock_send)
+        monkeypatch.setattr(coder.stream_handler, "send", mock_send)
 
-        list(coder.send_message("hello"))
+        list(coder.runtime.run_turn("hello"))
 
         captured = capsys.readouterr()
         combined = captured.out + captured.err
@@ -139,19 +139,19 @@ class TestSendMessageKeyboardInterrupt:
     def test_send_message_keyboard_interrupt(self, tmp_path, monkeypatch):
         coder = _make_coder(tmp_path)
 
-        def mock_send(messages):
+        def mock_send(runtime, messages):
             raise KeyboardInterrupt()
             yield
 
-        monkeypatch.setattr(coder, "send", mock_send)
+        monkeypatch.setattr(coder.stream_handler, "send", mock_send)
 
-        list(coder.send_message("hello"))
+        list(coder.runtime.run_turn("hello"))
 
         # Interrupt message appended to last user message
-        assert coder.cur_messages[-2]["role"] == "user"
-        assert "KeyboardInterrupt" in coder.cur_messages[-2]["content"]
-        assert coder.cur_messages[-1]["role"] == "assistant"
-        assert "interrupted" in coder.cur_messages[-1]["content"].lower()
+        assert coder._state.cur_messages[-2]["role"] == "user"
+        assert "KeyboardInterrupt" in coder._state.cur_messages[-2]["content"]
+        assert coder._state.cur_messages[-1]["role"] == "assistant"
+        assert "interrupted" in coder._state.cur_messages[-1]["content"].lower()
 
 
 class TestSendMessageWantsToContinue:
@@ -163,15 +163,15 @@ class TestSendMessageWantsToContinue:
 
         send_calls = [0]
 
-        def mock_send(messages):
+        def mock_send(runtime, messages):
             send_calls[0] += 1
             if send_calls[0] == 1:
-                coder.multi_response_content = "tool call response"
+                runtime.multi_response_content = "tool call response"
             elif send_calls[0] == 2:
-                coder.multi_response_content = "let me read the next file"
+                runtime.multi_response_content = "let me read the next file"
             else:
-                coder.multi_response_content = "done reading"
-            coder.partial_response_tool_call = []
+                runtime.multi_response_content = "done reading"
+            runtime.partial_response_tool_call = []
             yield from []
 
         process_calls = [0]
@@ -179,19 +179,19 @@ class TestSendMessageWantsToContinue:
         def mock_process_tool_calls(resp):
             process_calls[0] += 1
             if process_calls[0] == 1:
-                coder.num_tool_calls += 1
+                coder.tool_runtime.num_tool_calls += 1
                 return True
             return False
 
-        monkeypatch.setattr(coder, "send", mock_send)
-        monkeypatch.setattr(coder, "process_tool_calls", mock_process_tool_calls)
+        monkeypatch.setattr(coder.stream_handler, "send", mock_send)
+        monkeypatch.setattr(coder.runtime, "process_tool_calls", mock_process_tool_calls)
 
-        list(coder.send_message("hello"))
+        list(coder.runtime.run_turn("hello"))
 
         # Three iterations: tool calls -> wants to continue -> final
         assert send_calls[0] == 3
         go_ahead_msgs = [
-            m for m in coder.cur_messages
+            m for m in coder._state.cur_messages
             if m["role"] == "user" and "Go ahead" in m.get("content", "")
         ]
         assert len(go_ahead_msgs) == 1
@@ -203,13 +203,13 @@ class TestSendMessageGenericException:
     def test_send_message_unexpected_error_returns(self, tmp_path, monkeypatch, capsys):
         coder = _make_coder(tmp_path)
 
-        def mock_send(messages):
+        def mock_send(runtime, messages):
             raise ValueError("unexpected error")
             yield
 
-        monkeypatch.setattr(coder, "send", mock_send)
+        monkeypatch.setattr(coder.stream_handler, "send", mock_send)
 
-        list(coder.send_message("hello"))
+        list(coder.runtime.run_turn("hello"))
 
         captured = capsys.readouterr()
         combined = captured.out + captured.err

@@ -32,21 +32,33 @@ def mock_model():
 
 
 @pytest.fixture
-def mock_coder(mock_model):
-    coder = MagicMock()
-    coder.main_model = mock_model
-    coder.stream = False
-    coder.get_tool_list.return_value = []
-    coder.partial_response_content = ""
-    coder.partial_response_tool_call = []
-    return coder
+def mock_runtime(mock_model):
+    runtime = MagicMock()
+    runtime.partial_response_content = ""
+    runtime.partial_response_tool_call = []
+    runtime.multi_response_content = ""
+
+    def _set_partial_response_content(content):
+        runtime.partial_response_content = content
+
+    def _set_partial_tool_calls(chunks):
+        runtime.partial_response_tool_call = chunks
+
+    def _append_response_chunk(content):
+        runtime.multi_response_content += content
+        runtime.partial_response_content = runtime.multi_response_content
+
+    runtime.set_partial_response_content.side_effect = _set_partial_response_content
+    runtime.set_partial_tool_calls.side_effect = _set_partial_tool_calls
+    runtime.append_response_chunk.side_effect = _append_response_chunk
+    return runtime
 
 
 class TestStreamHandlerSendHappyPath:
     """Test normal streaming and non-streaming paths."""
 
-    def test_non_streaming_calls_io_methods(self, mock_io, mock_coder, mock_model):
-        handler = StreamHandler(mock_io)
+    def test_non_streaming_calls_io_methods(self, mock_io, mock_runtime, mock_model):
+        handler = StreamHandler(mock_io, mock_model, stream=False)
         completion = AdapterCompletion(
             choices=[AdapterChoice(
                 message=AdapterMessage(content="hello world"),
@@ -56,24 +68,23 @@ class TestStreamHandlerSendHappyPath:
         )
         mock_model.send_completion.return_value = (MagicMock(), completion)
 
-        list(handler.send(mock_coder, messages=[{"role": "user", "content": "hi"}]))
+        list(handler.send(mock_runtime, messages=[{"role": "user", "content": "hi"}]))
 
         mock_io.llm_request.assert_called_once()
         mock_io.llm_waiting.assert_called_once()
         mock_io.llm_response.assert_called_once()
         mock_io.ai_output.assert_called_once_with("hello world")
 
-    def test_streaming_yields_chunks(self, mock_io, mock_coder, mock_model):
-        handler = StreamHandler(mock_io)
-        mock_coder.stream = True
+    def test_streaming_yields_chunks(self, mock_io, mock_runtime, mock_model):
+        handler = StreamHandler(mock_io, mock_model, stream=True)
         chunks = [
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="hi"), finish_reason=None)]),
             AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content=" there"), finish_reason="stop")]),
         ]
         mock_model.send_completion.return_value = (MagicMock(), iter(chunks))
 
-        with patch("aider.stream_handler.Live") as MockLive:
-            result = list(handler.send(mock_coder, messages=[{"role": "user", "content": "hi"}]))
+        with patch("aider.ui.live.Live") as MockLive:
+            result = list(handler.send(mock_runtime, messages=[{"role": "user", "content": "hi"}]))
 
         # Second chunk has finish_reason="stop" which triggers early return
         # inside show_send_output_stream before yield, so only first chunk emitted
@@ -83,22 +94,21 @@ class TestStreamHandlerSendHappyPath:
 class TestStreamHandlerSendExceptions:
     """Test exception handling in StreamHandler.send."""
 
-    def test_api_exception_before_streaming(self, mock_io, mock_coder, mock_model):
-        handler = StreamHandler(mock_io)
+    def test_api_exception_before_streaming(self, mock_io, mock_runtime, mock_model):
+        handler = StreamHandler(mock_io, mock_model, stream=False)
         import anthropic
         mock_model.send_completion.side_effect = anthropic.RateLimitError(
             "rate limited", response=MagicMock(request=MagicMock()), body=None
         )
 
         with pytest.raises(anthropic.RateLimitError):
-            list(handler.send(mock_coder, messages=[{"role": "user", "content": "hi"}]))
+            list(handler.send(mock_runtime, messages=[{"role": "user", "content": "hi"}]))
 
         mock_io.llm_response.assert_called_once_with(0)
 
-    def test_api_exception_mid_stream_calls_stream_error(self, mock_io, mock_coder, mock_model):
-        handler = StreamHandler(mock_io)
-        mock_coder.stream = True
-        mock_coder.partial_response_content = "partial"
+    def test_api_exception_mid_stream_calls_stream_error(self, mock_io, mock_runtime, mock_model):
+        handler = StreamHandler(mock_io, mock_model, stream=True)
+        mock_runtime.partial_response_content = "partial"
         import anthropic
 
         def broken_stream():
@@ -107,17 +117,16 @@ class TestStreamHandlerSendExceptions:
 
         mock_model.send_completion.return_value = (MagicMock(), broken_stream())
 
-        with patch("aider.stream_handler.Live") as MockLive:
-            list(handler.send(mock_coder, messages=[{"role": "user", "content": "hi"}]))
+        with patch("aider.ui.live.Live") as MockLive:
+            list(handler.send(mock_runtime, messages=[{"role": "user", "content": "hi"}]))
 
         # show_send_output_stream catches all exceptions and reports via stream_error
         mock_io.stream_error.assert_called_once()
         assert "Stream broken" in mock_io.stream_error.call_args[0][0]
 
-    def test_keyboard_interrupt_reports_tokens(self, mock_io, mock_coder, mock_model):
-        handler = StreamHandler(mock_io)
-        mock_coder.stream = True
-        mock_coder.partial_response_content = "partial"
+    def test_keyboard_interrupt_reports_tokens(self, mock_io, mock_runtime, mock_model):
+        handler = StreamHandler(mock_io, mock_model, stream=True)
+        mock_runtime.partial_response_content = "partial"
 
         def broken_stream():
             yield AdapterStreamChunk(choices=[AdapterStreamChoice(delta=AdapterDelta(content="partial"), finish_reason=None)])
@@ -125,18 +134,18 @@ class TestStreamHandlerSendExceptions:
 
         mock_model.send_completion.return_value = (MagicMock(), broken_stream())
 
-        with patch("aider.stream_handler.Live") as MockLive:
+        with patch("aider.ui.live.Live") as MockLive:
             with pytest.raises(KeyboardInterrupt):
-                list(handler.send(mock_coder, messages=[{"role": "user", "content": "hi"}]))
+                list(handler.send(mock_runtime, messages=[{"role": "user", "content": "hi"}]))
 
         mock_io.llm_response.assert_called_with(42)
 
-    def test_generic_exception_calls_stream_error(self, mock_io, mock_coder, mock_model):
-        handler = StreamHandler(mock_io)
+    def test_generic_exception_calls_stream_error(self, mock_io, mock_runtime, mock_model):
+        handler = StreamHandler(mock_io, mock_model, stream=False)
         mock_model.send_completion.side_effect = ValueError("boom")
 
         with pytest.raises(ValueError, match="boom"):
-            list(handler.send(mock_coder, messages=[{"role": "user", "content": "hi"}]))
+            list(handler.send(mock_runtime, messages=[{"role": "user", "content": "hi"}]))
 
         mock_io.stream_error.assert_called_once_with("boom")
         mock_io.llm_response.assert_called_once_with(0)
@@ -145,8 +154,8 @@ class TestStreamHandlerSendExceptions:
 class TestStreamHandlerEmptyResponse:
     """Test empty response handling."""
 
-    def test_empty_response_calls_llm_empty_response(self, mock_io, mock_coder, mock_model):
-        handler = StreamHandler(mock_io)
+    def test_empty_response_calls_llm_empty_response(self, mock_io, mock_runtime, mock_model):
+        handler = StreamHandler(mock_io, mock_model, stream=False)
         completion = AdapterCompletion(
             choices=[AdapterChoice(
                 message=AdapterMessage(content=None),
@@ -156,7 +165,7 @@ class TestStreamHandlerEmptyResponse:
         )
         mock_model.send_completion.return_value = (MagicMock(), completion)
 
-        list(handler.send(mock_coder, messages=[{"role": "user", "content": "hi"}]))
+        list(handler.send(mock_runtime, messages=[{"role": "user", "content": "hi"}]))
 
         mock_io.llm_empty_response.assert_called_once()
 
@@ -164,8 +173,8 @@ class TestStreamHandlerEmptyResponse:
 class TestStreamHandlerOpenAIProvider:
     """Test that OpenAI provider exceptions are caught correctly."""
 
-    def test_openai_rate_limit_caught(self, mock_io, mock_coder, mock_model):
-        handler = StreamHandler(mock_io)
+    def test_openai_rate_limit_caught(self, mock_io, mock_runtime, mock_model):
+        handler = StreamHandler(mock_io, mock_model, stream=False)
         mock_model._get_exceptions.return_value = OpenAIExceptions()
         import openai
         mock_model.send_completion.side_effect = openai.RateLimitError(
@@ -173,6 +182,6 @@ class TestStreamHandlerOpenAIProvider:
         )
 
         with pytest.raises(openai.RateLimitError):
-            list(handler.send(mock_coder, messages=[{"role": "user", "content": "hi"}]))
+            list(handler.send(mock_runtime, messages=[{"role": "user", "content": "hi"}]))
 
         mock_io.llm_response.assert_called_once_with(0)

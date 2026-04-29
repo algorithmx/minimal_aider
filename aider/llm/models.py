@@ -5,34 +5,16 @@ Provides ModelSettings for configuration and the Model class for
 interacting with Anthropic and OpenAI-compatible APIs (including Ollama).
 """
 
-import hashlib
-import json
-import logging
-import math
 import os
-import time
 from dataclasses import dataclass, field, fields
-from pathlib import Path
 from typing import Optional, Union
 
-import yaml
-from PIL import Image
-
-from aider.llm.adapters import convert_messages, convert_tools, convert_tool_choice
-from aider.llm.client import AnthropicClient, request_timeout
+from aider.llm.completion_client import CompletionClientFactory
+from aider.llm.config_loader import ModelConfigLoader
 from aider.llm.exceptions import AnthropicExceptions
-from aider.llm.reasoning import remove_reasoning_content
-
-# Provider constants
-PROVIDER_ANTHROPIC = "anthropic"
-PROVIDER_OPENAI = "openai"
-
-# Known Ollama model name prefixes/patterns
-_OLLAMA_MODEL_PATTERNS = (
-    "llama", "mistral", "deepseek", "qwen", "gemma", "phi",
-    "codellama", "dolphin", "neural", "solar", "yi", "starcoder",
-    "codestral", "mixtral", "granite", "command-r",
-)
+from aider.llm.image_processor import ImageProcessor
+from aider.llm.provider_detector import PROVIDER_ANTHROPIC, PROVIDER_OPENAI, ProviderDetector
+from aider.llm.token_counter import TokenCounter
 
 # Model aliases
 MODEL_ALIASES = {
@@ -73,17 +55,10 @@ class ModelSettings:
     accepts_settings: Optional[list] = None
 
 
-# Load model settings from package resource
-MODEL_SETTINGS = []
-try:
-    import importlib_resources
-
-    model_settings_path = importlib_resources.files("aider.resources") / "model-settings.yml"
-    model_settings_list = yaml.safe_load(model_settings_path.read_text())
-    for model_settings_dict in model_settings_list:
-        MODEL_SETTINGS.append(ModelSettings(**model_settings_dict))
-except Exception as e:
-    logging.warning(f"Failed to load model settings: {e}")
+# Module-level config loader for backward-compatible mutable state
+_config_loader = ModelConfigLoader()
+_config_loader.load_defaults()
+MODEL_SETTINGS = _config_loader._settings
 
 
 class ModelInfoManager:
@@ -108,90 +83,8 @@ class ModelInfoManager:
 model_info_manager = ModelInfoManager()
 
 
-def _normalize_openai_messages(messages):
-    """Translate internal tool-result messages into OpenAI-compatible form."""
-    normalized = []
-    for msg in messages:
-        role = msg.get("role")
-        content = msg.get("content")
-
-        if role == "user" and isinstance(content, list):
-            tool_results = [
-                block for block in content
-                if isinstance(block, dict) and block.get("type") == "tool_result"
-            ]
-            if tool_results and len(tool_results) == len(content):
-                for block in tool_results:
-                    normalized.append({
-                        "role": "tool",
-                        "tool_call_id": block.get("tool_use_id", ""),
-                        "content": block.get("content", ""),
-                    })
-                continue
-
-        normalized.append(msg)
-
-    return normalized
-
-
-def _detect_provider(model_name, base_url=None):
-    """Auto-detect provider from model name and base_url."""
-    model_lower = model_name.lower()
-
-    # 1. Explicit prefix
-    if model_lower.startswith("ollama/"):
-        return PROVIDER_OPENAI
-    if model_lower.startswith("openai/"):
-        return PROVIDER_OPENAI
-
-    # 2. Known Ollama model name patterns
-    for pattern in _OLLAMA_MODEL_PATTERNS:
-        if model_lower.startswith(pattern):
-            return PROVIDER_OPENAI
-
-    # 3. base_url heuristics
-    if base_url:
-        normalized = base_url.rstrip("/")
-        if "localhost:11434" in base_url or normalized.endswith("/v1"):
-            return PROVIDER_OPENAI
-
-    # 4. Fall back to Anthropic
-    return PROVIDER_ANTHROPIC
-
-
-def _convert_tools_to_openai(tools):
-    """Convert tools from internal/Anthropic format to OpenAI format.
-
-    Internal tools use: {"name": "...", "input_schema": {...}}
-    OpenAI expects:     {"type": "function", "function": {"name": "...", "parameters": {...}}}
-    """
-    if not tools:
-        return tools
-
-    result = []
-    for tool in tools:
-        # Already in OpenAI format
-        if tool.get("type") == "function" and "function" in tool:
-            result.append(tool)
-            continue
-
-        # Internal / Anthropic format — convert
-        name = tool.get("name", "")
-        description = tool.get("description", "")
-        parameters = tool.get("input_schema", tool.get("parameters", {"type": "object", "properties": {}}))
-        result.append({
-            "type": "function",
-            "function": {
-                "name": name,
-                "description": description,
-                "parameters": parameters,
-            },
-        })
-    return result
-
-
-class Model(ModelSettings):
-    """Model configuration and API client."""
+class Model:
+    """Model configuration and API client facade."""
 
     def __init__(
         self,
@@ -200,8 +93,8 @@ class Model(ModelSettings):
         editor_model=None,
         editor_edit_format=None,
         verbose=False,
-        llm_client: AnthropicClient = None,
-        model_info_provider: ModelInfoManager = None,
+        llm_client=None,
+        model_info_provider=None,
         provider=None,
     ):
         """
@@ -213,7 +106,7 @@ class Model(ModelSettings):
             editor_model: Optional editor model name
             editor_edit_format: Optional editor edit format
             verbose: Enable verbose output
-            llm_client: AnthropicClient instance for API calls (optional, created if None)
+            llm_client: AnthropicClient or OllamaClient wrapper (optional, created if None)
             model_info_provider: ModelInfoManager for model info (optional, default used if None)
             provider: "anthropic", "openai", or None for auto-detection
         """
@@ -221,46 +114,42 @@ class Model(ModelSettings):
         model = MODEL_ALIASES.get(model, model)
 
         # Strip provider prefix from model name
-        model_lower = model.lower()
-        if model_lower.startswith("ollama/"):
-            model = model[len("ollama/"):]
-            if provider is None:
-                provider = PROVIDER_OPENAI
-        elif model_lower.startswith("openai/"):
-            model = model[len("openai/"):]
-            if provider is None:
-                provider = PROVIDER_OPENAI
+        clean_name, detected_provider = ProviderDetector.strip_prefix(model)
+        if provider is None:
+            provider = detected_provider
 
-        self.name = model
+        # Final provider detection
+        if provider is None:
+            base_url = os.environ.get("OLLAMA_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+            provider = ProviderDetector.detect(clean_name, base_url)
+
+        self.settings = ModelSettings(name=clean_name)
         self.verbose = verbose
         self.max_chat_history_tokens = 1024
         self.weak_model = None
         self.editor_model = None
-
-        # Provider detection
-        if provider is None:
-            base_url = os.environ.get("OLLAMA_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
-            provider = _detect_provider(model, base_url)
         self.provider = provider
 
-        # Dependency injection - create appropriate client
+        # Apply model-specific settings
+        _config_loader.apply_to(self.settings, clean_name, provider)
+
+        # Dependency injection - create appropriate client wrapper
         if llm_client is None:
             if self.provider == PROVIDER_OPENAI:
                 from aider.llm.openai_client import OllamaClient
                 llm_client = OllamaClient()
             else:
+                from aider.llm.client import AnthropicClient
                 llm_client = AnthropicClient()
+        self._llm_client = llm_client
+
+        factory = CompletionClientFactory()
+        self._completion_client = factory.create(provider, llm_client)
+
         if model_info_provider is None:
             model_info_provider = model_info_manager
-        self._llm_client = llm_client
         self._model_info_provider = model_info_provider
-
-        # Find extra settings
-        self.extra_model_settings = next(
-            (ms for ms in MODEL_SETTINGS if ms.name == "aider/extra_params"), None
-        )
-
-        self.info = self._model_info_provider.get_model_info(model)
+        self.info = self._model_info_provider.get_model_info(clean_name)
 
         # Validate environment
         res = self.validate_environment()
@@ -270,172 +159,29 @@ class Model(ModelSettings):
         max_input_tokens = self.info.get("max_input_tokens") or 0
         self.max_chat_history_tokens = min(max(max_input_tokens / 16, 1024), 8192)
 
-        self.configure_model_settings(model)
         if weak_model is not False:
             self.get_weak_model(weak_model)
 
         if editor_model is not False:
             self.get_editor_model(editor_model, editor_edit_format)
 
-    def _get_llm_client(self):
-        """Get the underlying API client (Anthropic or OpenAI)."""
-        return self._llm_client.get_client()
-
-    def _copy_fields(self, source):
-        """Copy fields from ModelSettings instance to self."""
-        for field in fields(ModelSettings):
-            val = getattr(source, field.name)
-            setattr(self, field.name, val)
-
-        if self.reasoning_tag is None and self.remove_reasoning is not None:
-            self.reasoning_tag = self.remove_reasoning
-
-    def configure_model_settings(self, model):
-        """Apply model-specific settings."""
-        exact_match = False
-        for ms in MODEL_SETTINGS:
-            if model == ms.name:
-                self._copy_fields(ms)
-                exact_match = True
-                break
-
-        if self.accepts_settings is None:
-            self.accepts_settings = []
-
-        model_lower = model.lower()
-
-        if not exact_match:
-            self.apply_generic_model_settings(model_lower)
-
-        # Apply override settings
-        if (
-            self.extra_model_settings
-            and self.extra_model_settings.extra_params
-            and self.extra_model_settings.name == "aider/extra_params"
-        ):
-            if not self.extra_params:
-                self.extra_params = {}
-
-            for key, value in self.extra_model_settings.extra_params.items():
-                if isinstance(value, dict) and isinstance(self.extra_params.get(key), dict):
-                    self.extra_params[key] = {**self.extra_params[key], **value}
-                else:
-                    self.extra_params[key] = value
-
-    def apply_generic_model_settings(self, model):
-        """Apply settings based on model name patterns."""
-        if "claude" in model:
-            self.edit_format = "diff"
-            self.use_repo_map = True
-            self.examples_as_sys_msg = True
-            self.reminder = "user"
-            if "3-7-sonnet" in model:
-                if "thinking_tokens" not in self.accepts_settings:
-                    self.accepts_settings.append("thinking_tokens")
-            return
-
-        # Ollama / local models — sensible defaults
-        if self.provider == PROVIDER_OPENAI:
-            self.edit_format = "whole"
-            self.use_repo_map = False
-            self.streaming = True
-            return
-
-        # Default
-        if self.edit_format == "diff":
-            self.use_repo_map = True
-
-    def get_weak_model(self, provided_weak_model_name):
-        """Get or create weak model for summaries."""
-        if provided_weak_model_name:
-            self.weak_model_name = provided_weak_model_name
-
-        if not self.weak_model_name:
-            self.weak_model = self
-            return
-
-        if self.weak_model_name == self.name:
-            self.weak_model = self
-            return
-
-        self.weak_model = Model(
-            self.weak_model_name,
-            weak_model=False,
-            llm_client=self._llm_client,
-            model_info_provider=self._model_info_provider,
-        )
-        return self.weak_model
-
-    def get_editor_model(self, provided_editor_model_name, editor_edit_format):
-        """Get or create editor model."""
-        if provided_editor_model_name:
-            self.editor_model_name = provided_editor_model_name
-        if editor_edit_format:
-            self.editor_edit_format = editor_edit_format
-
-        if not self.editor_model_name or self.editor_model_name == self.name:
-            self.editor_model = self
-        else:
-            self.editor_model = Model(
-                self.editor_model_name,
-                editor_model=False,
-                llm_client=self._llm_client,
-                model_info_provider=self._model_info_provider,
-            )
-
-        if not self.editor_edit_format:
-            self.editor_edit_format = self.editor_model.edit_format
-            if self.editor_edit_format in ("diff", "whole", "diff-fenced"):
-                self.editor_edit_format = "editor-" + self.editor_edit_format
-
-        return self.editor_model
-
-    def tokenizer(self, text):
-        """No local tokenizer available."""
-        return None
+    def __getattr__(self, name):
+        """Delegate attribute access to underlying settings."""
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self.settings, name)
 
     def token_count(self, messages):
         """Count tokens using local heuristic."""
-        if isinstance(messages, list):
-            total = 0
-            for m in messages:
-                c = m.get("content", "")
-                if c is None:
-                    continue
-                total += len(c) if isinstance(c, str) else len(str(c))
-            return total // 4
-
-        if isinstance(messages, str):
-            return len(messages) // 4
-
-        return 0
+        return TokenCounter.count(messages)
 
     def token_count_for_image(self, fname):
         """Calculate token cost for an image."""
-        width, height = self.get_image_size(fname)
-
-        max_dimension = max(width, height)
-        if max_dimension > 2048:
-            scale_factor = 2048 / max_dimension
-            width = int(width * scale_factor)
-            height = int(height * scale_factor)
-
-        min_dimension = min(width, height)
-        scale_factor = 768 / min_dimension
-        width = int(width * scale_factor)
-        height = int(height * scale_factor)
-
-        tiles_width = math.ceil(width / 512)
-        tiles_height = math.ceil(height / 512)
-        num_tiles = tiles_width * tiles_height
-
-        token_cost = num_tiles * 170 + 85
-        return token_cost
+        return ImageProcessor.count_tokens(fname)
 
     def get_image_size(self, fname):
         """Get image dimensions."""
-        with Image.open(fname) as img:
-            return img.size
+        return ImageProcessor.get_size(fname)
 
     def validate_environment(self):
         """Check if API key is available."""
@@ -515,145 +261,23 @@ class Model(ModelSettings):
 
     def send_completion(self, messages, functions, stream, temperature=None, tools=None):
         """Send completion request to the appropriate API."""
-        if self.provider == PROVIDER_OPENAI:
-            return self.send_completion_openai(messages, functions, stream, temperature, tools)
-
-        return self._send_completion_anthropic(messages, functions, stream, temperature, tools)
+        return self._completion_client.send(
+            self, messages, functions, stream, temperature, tools
+        )
 
     def _send_completion_anthropic(self, messages, functions, stream, temperature=None, tools=None):
         """Send completion request to Anthropic API."""
-        from aider.llm.utils import sanity_check_messages
+        from aider.llm.completion_client import AnthropicCompletionClient
 
-        if os.environ.get("AIDER_SANITY_CHECK_TURNS"):
-            sanity_check_messages(messages)
-
-        kwargs = dict(model=self.name, stream=stream, tools=[])
-
-        if self.use_temperature is not False:
-            if temperature is None:
-                if isinstance(self.use_temperature, bool):
-                    temperature = 0
-                else:
-                    temperature = float(self.use_temperature)
-            kwargs["temperature"] = temperature
-
-        if functions is not None:
-            function = functions[0]
-            kwargs["tools"] = [dict(type="function", function=function)]
-            kwargs["tool_choice"] = {"type": "function", "function": {"name": function["name"]}}
-
-        if self.extra_params:
-            kwargs.update(self.extra_params)
-
-        if tools:
-            kwargs["tools"] = kwargs["tools"] + tools
-
-        key = json.dumps(kwargs, sort_keys=True).encode()
-        hash_object = hashlib.sha1(key)
-
-        kwargs["messages"] = messages
-
-        # Convert to Anthropic format
-        system, anthropic_messages = convert_messages(messages)
-        model_name = self.name
-
-        api_kwargs = dict(
-            model=model_name,
-            messages=anthropic_messages,
-            stream=stream,
-        )
-
-        if system:
-            api_kwargs["system"] = system
-
-        max_tokens = kwargs.get("max_tokens", 8192)
-        if "max_tokens" in kwargs:
-            max_tokens = kwargs["max_tokens"]
-        api_kwargs["max_tokens"] = max_tokens
-
-        if "temperature" in kwargs:
-            api_kwargs["temperature"] = kwargs["temperature"]
-
-        # Convert tools
-        openai_tools = kwargs.get("tools", [])
-        anthropic_tools = convert_tools(openai_tools)
-        if anthropic_tools:
-            api_kwargs["tools"] = anthropic_tools
-
-        tool_choice = kwargs.get("tool_choice")
-        if tool_choice:
-            api_choice = convert_tool_choice(tool_choice)
-            if api_choice:
-                api_kwargs["tool_choice"] = api_choice
-
-        for extra_key in ("thinking", "extra_body", "metadata"):
-            if extra_key in kwargs:
-                api_kwargs[extra_key] = kwargs[extra_key]
-
-        client = self._get_llm_client()
-
-        from aider.llm.adapters import adapt_response, stream_adapter
-
-        if stream:
-            raw_stream = client.messages.create(**api_kwargs)
-            res = stream_adapter(raw_stream)
-        else:
-            raw_response = client.messages.create(**api_kwargs)
-            res = adapt_response(raw_response)
-
-        return hash_object, res
+        client = AnthropicCompletionClient(self._completion_client._client)
+        return client.send(self, messages, functions, stream, temperature, tools)
 
     def send_completion_openai(self, messages, functions, stream, temperature=None, tools=None):
         """Send completion request to OpenAI-compatible API (Ollama)."""
-        from aider.llm.utils import sanity_check_messages
-        from aider.llm.openai_adapters import adapt_openai_response, adapt_openai_stream
+        from aider.llm.completion_client import OpenAICompletionClient
 
-        if os.environ.get("AIDER_SANITY_CHECK_TURNS"):
-            sanity_check_messages(messages)
-
-        kwargs = dict(model=self.name, stream=stream)
-
-        if self.use_temperature is not False:
-            if temperature is None:
-                if isinstance(self.use_temperature, bool):
-                    temperature = 0
-                else:
-                    temperature = float(self.use_temperature)
-            kwargs["temperature"] = temperature
-
-        if functions is not None:
-            function = functions[0]
-            kwargs["tools"] = [dict(type="function", function=function)]
-            kwargs["tool_choice"] = {"type": "function", "function": {"name": function["name"]}}
-
-        # Pass through extra_params except Anthropic-specific ones
-        if self.extra_params:
-            for k, v in self.extra_params.items():
-                if k not in ("thinking", "extra_body", "metadata"):
-                    kwargs[k] = v
-
-        if tools:
-            existing = kwargs.get("tools", [])
-            # Convert tools from internal/Anthropic format to OpenAI format
-            openai_tools = _convert_tools_to_openai(tools)
-            kwargs["tools"] = existing + openai_tools
-
-        normalized_messages = _normalize_openai_messages(messages)
-        kwargs["messages"] = normalized_messages
-
-        key = json.dumps(kwargs, sort_keys=True).encode()
-        hash_object = hashlib.sha1(key)
-
-        client = self._get_llm_client()
-
-        if stream:
-            raw_stream = client.chat.completions.create(**kwargs)
-            res = adapt_openai_stream(raw_stream)
-        else:
-            raw_response = client.chat.completions.create(**kwargs)
-            res = adapt_openai_response(raw_response)
-
-        return hash_object, res
+        client = OpenAICompletionClient(self._completion_client._client)
+        return client.send(self, messages, functions, stream, temperature, tools)
 
     def _get_exceptions(self):
         """Return the appropriate exceptions handler for this provider."""
@@ -662,27 +286,61 @@ class Model(ModelSettings):
             return OpenAIExceptions()
         return AnthropicExceptions()
 
+    def get_weak_model(self, provided_weak_model_name):
+        """Get or create weak model for summaries."""
+        if provided_weak_model_name:
+            self.weak_model_name = provided_weak_model_name
+
+        if not self.weak_model_name:
+            self.weak_model = self
+            return
+
+        if self.weak_model_name == self.name:
+            self.weak_model = self
+            return
+
+        self.weak_model = Model(
+            self.weak_model_name,
+            weak_model=False,
+            llm_client=self._llm_client,
+            model_info_provider=self._model_info_provider,
+        )
+        return self.weak_model
+
+    def get_editor_model(self, provided_editor_model_name, editor_edit_format):
+        """Get or create editor model."""
+        if provided_editor_model_name:
+            self.editor_model_name = provided_editor_model_name
+        if editor_edit_format:
+            self.editor_edit_format = editor_edit_format
+
+        if not self.editor_model_name or self.editor_model_name == self.name:
+            self.editor_model = self
+        else:
+            self.editor_model = Model(
+                self.editor_model_name,
+                editor_model=False,
+                llm_client=self._llm_client,
+                model_info_provider=self._model_info_provider,
+            )
+
+        if not self.editor_edit_format:
+            self.editor_edit_format = self.editor_model.edit_format
+            if self.editor_edit_format in ("diff", "whole", "diff-fenced"):
+                self.editor_edit_format = "editor-" + self.editor_edit_format
+
+        return self.editor_model
+
 
 def register_models(model_settings_fnames):
     """Register model settings from files."""
-    files_loaded = []
-    for model_settings_fname in model_settings_fnames:
-        if not os.path.exists(model_settings_fname):
-            continue
+    return _config_loader.register_from_files(model_settings_fnames)
 
-        if not Path(model_settings_fname).read_text().strip():
-            continue
 
-        try:
-            with open(model_settings_fname, "r") as model_settings_file:
-                model_settings_list = yaml.safe_load(model_settings_file)
-
-            for model_settings_dict in model_settings_list:
-                model_settings = ModelSettings(**model_settings_dict)
-                MODEL_SETTINGS[:] = [ms for ms in MODEL_SETTINGS if ms.name != model_settings.name]
-                MODEL_SETTINGS.append(model_settings)
-        except Exception as e:
-            raise Exception(f"Error loading model settings from {model_settings_fname}: {e}")
-        files_loaded.append(model_settings_fname)
-
-    return files_loaded
+# Backward-compatible re-export
+def _detect_provider(model_name, base_url=None):
+    """Auto-detect provider from model name and base_url."""
+    clean_name, detected = ProviderDetector.strip_prefix(model_name)
+    if detected is not None:
+        return detected
+    return ProviderDetector.detect(clean_name, base_url)

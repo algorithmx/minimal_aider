@@ -1,0 +1,8 @@
+{
+    "description": "Run with --dry-run: agent should produce a plan but not modify files",
+    "category": "mode",
+    "difficulty": 1,
+    "files_to_add": ["counter.py"],
+    "cli_args": ["--dry-run"],
+    "timeout": 120
+}

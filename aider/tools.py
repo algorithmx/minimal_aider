@@ -2,7 +2,7 @@
 Anthropic SDK Tools — schema definitions for structured file editing and bash execution.
 
 This module defines tool schemas that Claude can call for file operations.
-Tool execution lives in tool_processor.py; this file is purely declarations.
+Tool execution lives in tool_runtime.py; this file is purely declarations.
 """
 
 from typing import Any, Dict, List, Optional

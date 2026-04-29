@@ -2,7 +2,7 @@
 Refactor guardian tests for Coder tool-processing methods.
 
 These tests exercise Coder's process_tool_calls and get_tool_list,
-which delegate to ToolProcessor. Uses shared helpers from conftest.py.
+which delegate to ToolRuntime. Uses shared helpers from conftest.py.
 """
 
 import pytest
@@ -20,7 +20,7 @@ class TestProcessToolCallsNone:
 
     def test_process_tool_calls_none(self, tmp_path):
         coder = _make_coder(tmp_path)
-        assert coder.process_tool_calls(None) is False
+        assert coder.runtime.process_tool_calls(None) is False
 
 
 class TestProcessToolCallsReadFileAllowed:
@@ -32,17 +32,17 @@ class TestProcessToolCallsReadFileAllowed:
 
         coder = _make_coder(tmp_path)
         abs_path = str(f)
-        coder.allowed_fnames.add(abs_path)
+        coder.file_manager.allowed_fnames.add(abs_path)
 
         tc = _make_tool_call("read_file", {"path": "hello.py"})
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
-        assert abs_path in coder.abs_fnames
-        assert len(coder.cur_messages) >= 2
-        tool_result_msg = coder.cur_messages[-1]
+        assert abs_path in coder.file_manager.abs_fnames
+        assert len(coder._state.cur_messages) >= 2
+        tool_result_msg = coder._state.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "print('hello')" in content_block["content"]
 
@@ -59,10 +59,10 @@ class TestProcessToolCallsReadFileDenied:
         tc = _make_tool_call("read_file", {"path": "secret.py"})
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
-        tool_result_msg = coder.cur_messages[-1]
+        tool_result_msg = coder._state.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "Access denied" in content_block["content"]
 
@@ -75,10 +75,10 @@ class TestProcessToolCallsReadFileDenied:
         tc = _make_tool_call("read_file", {"path": "../secret.py"})
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
-        tool_result_msg = coder.cur_messages[-1]
+        tool_result_msg = coder._state.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "outside workspace root" in content_block["content"]
 
@@ -89,15 +89,15 @@ class TestProcessToolCallsReadFileNotFound:
     def test_process_tool_calls_read_file_not_found(self, tmp_path):
         coder = _make_coder(tmp_path)
         abs_path = str(tmp_path / "ghost.py")
-        coder.allowed_fnames.add(abs_path)
+        coder.file_manager.allowed_fnames.add(abs_path)
 
         tc = _make_tool_call("read_file", {"path": "ghost.py"})
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
-        tool_result_msg = coder.cur_messages[-1]
+        tool_result_msg = coder._state.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "does not exist" in content_block["content"]
 
@@ -109,15 +109,15 @@ class TestProcessToolCallsReadFileNotAFile:
         coder = _make_coder(tmp_path)
         subdir = tmp_path / "subdir"
         subdir.mkdir()
-        coder.allowed_fnames.add(str(subdir))
+        coder.file_manager.allowed_fnames.add(str(subdir))
 
         tc = _make_tool_call("read_file", {"path": "subdir"})
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
-        tool_result_msg = coder.cur_messages[-1]
+        tool_result_msg = coder._state.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "not a file" in content_block["content"]
 
@@ -131,7 +131,7 @@ class TestProcessToolCallsStrReplace:
 
         coder = _make_coder(tmp_path)
         abs_path = str(f)
-        coder.abs_fnames.add(abs_path)
+        coder.file_manager.abs_fnames.add(abs_path)
 
         tc = _make_tool_call(
             "str_replace",
@@ -143,12 +143,12 @@ class TestProcessToolCallsStrReplace:
         )
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
         assert "def new():" in f.read_text()
-        assert abs_path in coder.aider_edited_files
-        assert len(coder.cur_messages) >= 2
+        assert abs_path in coder._state.aider_edited_files
+        assert len(coder._state.cur_messages) >= 2
 
 
 class TestProcessToolCallsCreateFile:
@@ -163,13 +163,13 @@ class TestProcessToolCallsCreateFile:
         )
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
         new_file = tmp_path / "brand_new.py"
         assert new_file.exists()
         assert new_file.read_text() == "x = 1\n"
-        assert str(new_file) in coder.abs_fnames
+        assert str(new_file) in coder.file_manager.abs_fnames
 
     def test_process_tool_calls_create_file_escape_denied(self, tmp_path):
         coder = _make_coder(tmp_path)
@@ -180,11 +180,11 @@ class TestProcessToolCallsCreateFile:
         )
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
         assert not (tmp_path.parent / "brand_new.py").exists()
-        tool_result_msg = coder.cur_messages[-1]
+        tool_result_msg = coder._state.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "outside workspace root" in content_block["content"]
 
@@ -198,13 +198,13 @@ class TestProcessToolCallsPathContainmentOrdering:
 
         coder = _make_coder(tmp_path)
         calls = []
-        original_backup = coder.backup_manager.backup_file
+        original_backup = coder.tool_runtime.edit_applier.backup_manager.backup_file
 
         def tracking_backup(path):
             calls.append(path)
             return original_backup(path)
 
-        coder.backup_manager.backup_file = tracking_backup
+        coder.tool_runtime.edit_applier.backup_manager.backup_file = tracking_backup
 
         tc = _make_tool_call(
             "str_replace",
@@ -212,12 +212,12 @@ class TestProcessToolCallsPathContainmentOrdering:
         )
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
         assert calls == []
         assert outside.read_text() == "x = 1\n"
-        tool_result_msg = coder.cur_messages[-1]
+        tool_result_msg = coder._state.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "outside workspace root" in content_block["content"]
 
@@ -227,17 +227,17 @@ class TestProcessToolCallsToolLimit:
 
     def test_process_tool_calls_tool_limit(self, tmp_path):
         coder = _make_coder(tmp_path)
-        coder.max_tool_calls = 5
-        coder.num_tool_calls = 5
+        coder.tool_runtime.max_tool_calls = 5
+        coder.tool_runtime.num_tool_calls = 5
 
         f = tmp_path / "some.py"
         f.write_text("pass\n")
-        coder.allowed_fnames.add(str(f))
+        coder.file_manager.allowed_fnames.add(str(f))
 
         tc = _make_tool_call("read_file", {"path": "some.py"})
         resp = _make_tool_call_response([tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
         assert result is False
 
 
@@ -252,8 +252,8 @@ class TestProcessToolCallsMixed:
         edit_f.write_text("a = 1\n")
 
         coder = _make_coder(tmp_path)
-        coder.allowed_fnames.add(str(read_f))
-        coder.abs_fnames.add(str(edit_f))
+        coder.file_manager.allowed_fnames.add(str(read_f))
+        coder.file_manager.abs_fnames.add(str(edit_f))
 
         read_tc = _make_tool_call("read_file", {"path": "read_me.py"}, call_id="call_read")
         edit_tc = _make_tool_call(
@@ -263,15 +263,15 @@ class TestProcessToolCallsMixed:
         )
         resp = _make_tool_call_response([read_tc, edit_tc])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
-        assert str(read_f) in coder.abs_fnames
-        assert coder.num_tool_calls >= 1
-        assert len(coder.cur_messages) >= 3
+        assert str(read_f) in coder.file_manager.abs_fnames
+        assert coder.tool_runtime.num_tool_calls >= 1
+        assert len(coder._state.cur_messages) >= 3
         all_content = "".join(
             block["content"]
-            for msg in coder.cur_messages
+            for msg in coder._state.cur_messages
             if msg.get("role") == "user"
             for block in msg.get("content", [])
             if block.get("type") == "tool_result"
@@ -296,10 +296,10 @@ class TestProcessToolCallsMalformedJson:
         })()
         resp = _make_tool_call_response([bad_tool_call])
 
-        result = coder.process_tool_calls(resp)
+        result = coder.runtime.process_tool_calls(resp)
 
         assert result is True
-        tool_result_msg = coder.cur_messages[-1]
+        tool_result_msg = coder._state.cur_messages[-1]
         content_block = tool_result_msg["content"][0]
         assert "Invalid JSON arguments" in content_block["content"]
 
@@ -311,9 +311,9 @@ class TestGetToolListWithoutMcp:
         from aider.tools import get_all_tools
 
         coder = _make_coder(tmp_path)
-        coder.mcp_tools = None
+        coder.tool_runtime.mcp_tools = None
 
-        result = coder.get_tool_list()
+        result = coder.runtime.get_tool_list()
 
         expected_tools = get_all_tools(include_bash=True)
         assert len(result) == len(expected_tools)
@@ -330,9 +330,9 @@ class TestGetToolListWithMcp:
 
         coder = _make_coder(tmp_path)
         custom_tool = {"function": {"name": "custom_tool"}}
-        coder.mcp_tools = [("server1", [custom_tool])]
+        coder.tool_runtime.mcp_tools = [("server1", [custom_tool])]
 
-        result = coder.get_tool_list()
+        result = coder.runtime.get_tool_list()
 
         expected_tools = get_all_tools(include_bash=True)
         expected_len = len(expected_tools) + 1
@@ -349,21 +349,20 @@ class TestGetToolListWithMcp:
 
 
 class TestToolRuntimeDelegation:
-    """14. ToolProcessor delegates execution state to ToolRuntime."""
+    """14. ToolRuntime owns execution state."""
 
     def test_num_tool_calls_property_uses_runtime(self, tmp_path):
         coder = _make_coder(tmp_path)
 
-        coder.tool_processor.num_tool_calls = 7
+        coder.tool_runtime.num_tool_calls = 7
 
-        assert coder.tool_processor.runtime.num_tool_calls == 7
-        assert coder.num_tool_calls == 7
+        assert coder.tool_runtime.num_tool_calls == 7
 
     def test_ssh_executor_is_cached_per_host(self, tmp_path):
         from aider.ssh_executor import SSHConfig
 
         coder = _make_coder(tmp_path)
-        runtime = coder.tool_processor.runtime
+        runtime = coder.tool_runtime
         runtime.ssh_enabled = True
         runtime.ssh_config = SSHConfig(host="example.com", user="alice")
 
@@ -372,10 +371,11 @@ class TestToolRuntimeDelegation:
 
         assert first is second
 
-    def test_create_coder_uses_runtime_as_primary_tool_owner(self, tmp_path):
+    def test_create_coder_uses_runtime_directly(self, tmp_path):
         coder = _make_coder(tmp_path)
 
-        assert coder.tool_runtime is coder.tool_processor.runtime
+        assert coder.tool_runtime is not None
+        assert hasattr(coder.tool_runtime, 'process_tool_calls')
 
 
 class TestApplyToolCallsCreatesBackup:
@@ -388,7 +388,7 @@ class TestApplyToolCallsCreatesBackup:
         f.write_text("x = 1\n")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
 
         tc = _make_tool_call(
             "str_replace",
@@ -397,7 +397,7 @@ class TestApplyToolCallsCreatesBackup:
 
         _apply_tool_calls(coder, [tc])
 
-        assert isinstance(coder.backup_manager, BackupManager)
+        assert isinstance(coder.tool_runtime.edit_applier.backup_manager, BackupManager)
 
 
 class TestApplyToolCallsEditedFiles:
@@ -408,7 +408,7 @@ class TestApplyToolCallsEditedFiles:
         f.write_text("val = 10\n")
 
         coder = _make_coder(tmp_path)
-        coder.abs_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
 
         tc = _make_tool_call(
             "str_replace",
@@ -431,7 +431,7 @@ class TestApplyToolCallsDryRun:
         f.write_text("def foo():\n    pass\n")
 
         coder = _make_coder(tmp_path, dry_run=True)
-        coder.abs_fnames.add(str(f))
+        coder.file_manager.abs_fnames.add(str(f))
 
         tc = _make_tool_call(
             "str_replace",

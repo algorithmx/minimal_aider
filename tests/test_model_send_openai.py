@@ -33,8 +33,8 @@ def mock_client():
 @pytest.fixture
 def model(mock_client):
     """Return an OpenAI-provider Model with a mocked client."""
-    m = Model("llama3", provider=PROVIDER_OPENAI)
-    m._llm_client = MagicMock(get_client=lambda: mock_client)
+    wrapper = MagicMock(get_client=lambda: mock_client)
+    m = Model("llama3", provider=PROVIDER_OPENAI, llm_client=wrapper)
     return m
 
 

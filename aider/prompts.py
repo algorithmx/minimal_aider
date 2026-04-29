@@ -438,6 +438,11 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         # Main/startup errors
         ns.api_key_not_set = "Error: ANTHROPIC_API_KEY not set."
         ns.api_key_help = "Set it via --api-key, ANTHROPIC_API_KEY env var, or .env file."
+        ns.auth_token_forbidden = (
+            "FATAL: Forbidden env var(s) detected: {names}. "
+            "Aider uses ANTHROPIC_API_KEY / OPENAI_API_KEY only. "
+            "Unset AUTH_TOKEN env vars before launching."
+        )
         ns.missing_api_keys = "Missing API keys: {keys}"
 
         object.__setattr__(instance, 'errors', ns)
@@ -477,6 +482,10 @@ Do not improve, comment, fix or modify unrelated parts of the code in any way!
         ns.successfully_created = "Successfully created '{path}'"
         ns.successfully_deleted = "Successfully deleted '{path}'"
         ns.successfully_renamed = "Successfully renamed '{old_path}' to '{new_path}'"
+        ns.dry_run_edited = "[DRY RUN] Would edit '{path}'"
+        ns.dry_run_created = "[DRY RUN] Would create '{path}'"
+        ns.dry_run_deleted = "[DRY RUN] Would delete '{path}'"
+        ns.dry_run_renamed = "[DRY RUN] Would rename '{old_path}' to '{new_path}'"
         
         # Status messages
         ns.file_status_title = "\nFile Status:"
